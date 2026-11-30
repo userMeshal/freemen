@@ -54,6 +54,11 @@ export type Attribution = {
   landing?: string;
   /** وقت الزيارة التي حُدد منها المصدر */
   at?: string;
+  /**
+   * يضيفه الخادم فقط عندما لم يرسل المتصفح المصدر واستُنتج من بديل: «الطريقة:سبب المتصفح»
+   * مثل cookie:empty أو app:old_client أو none:storage_error (انظر lib/attribution-server.ts)
+   */
+  note?: string;
 };
 
 /**
@@ -98,6 +103,15 @@ const APPS: [pattern: RegExp, platform: SourceKey][] = [
   [/Pinterest/i, "pinterest"],
 ];
 
+const ANDROID_APPS: [pattern: RegExp, platform: SourceKey][] = [
+  [/^com\.(zhiliaoapp\.musically|ss\.android\.ugc\.trill)/, "tiktok"],
+  [/^com\.(instagram|facebook)\./, "meta"],
+  [/^com\.snapchat\./, "snapchat"],
+  [/^com\.twitter\./, "x"],
+  [/^com\.pinterest/, "pinterest"],
+  [/^com\.google\.android\.(googlequicksearchbox|youtube)/, "google"],
+];
+
 const PAID_MEDIUM = /(^|[^a-z])(cpc|ppc|cpm|cpa|paid|paidsocial|paid[-_ ]social|ads?|adv|sponsored)([^a-z]|$)/;
 
 const clip = (v: string | null | undefined, max = 120) => (v ?? "").replace(/[<>\u0000-\u001f]/g, "").trim().slice(0, max);
@@ -131,6 +145,8 @@ export function detectAttribution(input: { url: string; referrer?: string; userA
   } catch {
     refHost = "";
   }
+  // تطبيقات أندرويد ترسل المُحيل بصيغة android-app://اسم.الحزمة
+  const androidApp = ANDROID_APPS.find(([pattern]) => pattern.test(refHost));
   const own = (input.ownHost ?? "").toLowerCase().replace(/^www\./, "");
   if (refHost && own && (refHost === own || refHost.endsWith("." + own))) refHost = "";
   if (refHost) details.referrer = clip(refHost, 100);
@@ -143,7 +159,7 @@ export function detectAttribution(input: { url: string; referrer?: string; userA
     return { platform: named ? named[1] : "other", paid: utmPaid, via: "utm", ...details };
   }
 
-  const app = APPS.find(([pattern]) => pattern.test(input.userAgent ?? ""));
+  const app = APPS.find(([pattern]) => pattern.test(input.userAgent ?? "")) ?? androidApp;
   if (app) return { platform: app[1], paid: false, via: "app", ...details };
 
   if (refHost) {
@@ -174,47 +190,158 @@ export function cleanAttribution(input: unknown): Attribution | null {
 }
 
 /** وصف قصير للعرض: «تيك توك · إعلان» */
-export function sourceText(a: Pick<Attribution, "platform" | "paid"> | null | undefined, short = false): string {
+export function sourceText(a: Pick<Attribution, "platform" | "paid" | "source" | "referrer"> | null | undefined, short = false): string {
   if (!a) return "غير معروف";
-  const name = (short ? SOURCE_SHORT : SOURCE_LABEL)[a.platform] ?? "غير معروف";
+  // «مصدر آخر» يُعرض باسمه (مثل chatgpt.com) بدل كلمة عامة
+  const other = a.platform === "other" ? (a.source || a.referrer || "").slice(0, 30) : "";
+  const name = other || ((short ? SOURCE_SHORT : SOURCE_LABEL)[a.platform] ?? "غير معروف");
   return a.paid ? `${name} · إعلان` : name;
+}
+
+/* ───────── الخادم: اختيار المصدر عند إنشاء الطلب ───────── */
+
+const DIAGS = ["ok", "empty", "invalid", "expired", "storage_error"];
+
+/**
+ * يحدد مصدر الطلب من أقوى دليل متاح، حتى لا يبقى طلب بلا مصدر عندما لا يرسله المتصفح:
+ *   1) ما أرسله المتصفح (آخر مصدر غير مباشر خلال 30 يومًا)
+ *   2) الكوكي الذي يضعه الخادم عند الدخول من رابط إعلان (middleware) — لا يعتمد على جافاسكربت المتصفح
+ *   3) متصفح التطبيق الذي أُرسل منه الطلب نفسه (تيك توك / إنستغرام / سناب…)
+ *   4) آخر طلب للعميل نفسه (رقم الجوال) خلال 30 يومًا
+ *   5) «مباشر»
+ * عند اللجوء لبديل يُكتب في note كيف عُرف المصدر ولماذا لم يرسله المتصفح، للتشخيص.
+ */
+export function pickAttribution(input: {
+  client: Attribution | null;
+  /** سبب المتصفح، أو undefined إن كانت نسخة قديمة من صفحة الطلب لا ترسله */
+  diag: string | undefined;
+  cookie: Attribution | null;
+  userAgent: string;
+  previous: Attribution | null;
+}): Attribution {
+  const { client, cookie, previous } = input;
+  if (client && client.platform !== "direct") return client;
+
+  const why = input.diag === undefined ? "old_client" : DIAGS.includes(input.diag) ? input.diag : "unknown";
+  const at = new Date().toISOString();
+  if (cookie && cookie.platform !== "direct") return { ...cookie, note: `cookie:${why}` };
+
+  const app = detectAttribution({ url: "/", userAgent: input.userAgent });
+  if (app.via === "app") return { platform: app.platform, paid: false, via: "app", at, note: `app:${why}` };
+
+  // المتصفح قال «مباشر» ولا دليل أقوى: نعتمده كما هو
+  if (client) return client;
+  if (previous && previous.platform !== "direct") {
+    const { note: _ignored, ...rest } = previous;
+    return { ...rest, note: `previous_order:${why}` };
+  }
+  return { platform: "direct", paid: false, via: "none", at, note: `none:${why}` };
+}
+
+/* ───────── الكوكي: نسخة يقرؤها الخادم أيضًا ───────── */
+
+export const ATTRIBUTION_COOKIE = "puff_src";
+export const ATTRIBUTION_MAX_AGE = 30 * 24 * 60 * 60;
+const KEEP_MS = ATTRIBUTION_MAX_AGE * 1000;
+
+const fresh = (a: Attribution | null): Attribution | null =>
+  a?.at && Date.now() - Date.parse(a.at) <= KEEP_MS && Date.parse(a.at) - Date.now() < 24 * 60 * 60 * 1000 ? a : null;
+
+export const encodeAttributionCookie = (a: Attribution) => encodeURIComponent(JSON.stringify(a));
+
+/** يقرأ قيمة الكوكي (مشفّرة أو لا) ويرجع المصدر إن كان صالحًا وعمره أقل من 30 يومًا */
+export function decodeAttributionCookie(value: string | null | undefined): Attribution | null {
+  if (!value) return null;
+  try {
+    const text = value.startsWith("%") ? decodeURIComponent(value) : value;
+    return fresh(cleanAttribution(JSON.parse(text)));
+  } catch {
+    return null;
+  }
 }
 
 /* ───────── المتصفح: حفظ المصدر بين الزيارة والطلب ───────── */
 
 const STORE_KEY = "puff-source";
-const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+/** نسخة في الذاكرة: تبقى ما دام العميل يتنقل داخل الموقع، حتى لو منع المتصفح التخزين */
+let memory: Attribution | null = null;
+
+/** لماذا لم يوجد المصدر في تخزين المتصفح — يُرسَل مع الطلب ليُكتب عليه عند الحاجة */
+export type AttributionDiag = "ok" | "empty" | "invalid" | "expired" | "storage_error";
+
+function fromStorage(): { value: Attribution | null; diag: AttributionDiag } {
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(STORE_KEY);
+  } catch {
+    return { value: null, diag: "storage_error" };
+  }
+  if (!raw) return { value: null, diag: "empty" };
+  let cleaned: Attribution | null = null;
+  try {
+    cleaned = cleanAttribution(JSON.parse(raw));
+  } catch {
+    cleaned = null;
+  }
+  if (!cleaned?.at) return { value: null, diag: "invalid" };
+  return fresh(cleaned) ? { value: cleaned, diag: "ok" } : { value: null, diag: "expired" };
+}
+
+function fromCookie(): Attribution | null {
+  try {
+    const match = new RegExp(`(?:^|; )${ATTRIBUTION_COOKIE}=([^;]*)`).exec(document.cookie);
+    return decodeAttributionCookie(match?.[1]);
+  } catch {
+    return null;
+  }
+}
+
+/** الأحدث غير المباشر أولًا، وإلا الأحدث */
+function best(candidates: (Attribution | null)[]): Attribution | null {
+  const list = candidates.filter((c): c is Attribution => Boolean(c?.at)).sort((x, y) => Date.parse(y.at!) - Date.parse(x.at!));
+  return list.find((c) => c.platform !== "direct") ?? list[0] ?? null;
+}
+
+export function readAttributionWithDiag(): { attribution: Attribution | null; diag: AttributionDiag } {
+  if (typeof window === "undefined") return { attribution: null, diag: "empty" };
+  const stored = fromStorage();
+  return { attribution: best([fresh(memory), stored.value, fromCookie()]), diag: stored.diag };
+}
+
+export const readAttribution = (): Attribution | null => readAttributionWithDiag().attribution;
 
 /**
  * يُستدعى مرة عند كل تحميل صفحة. آخر مصدر «غير مباشر» خلال 30 يومًا هو المعتمد: من جاء من إعلان تيك توك
  * ثم عاد بعد يومين بكتابة الرابط مباشرة يبقى طلبه محسوبًا لتيك توك.
+ * يُحفظ في ثلاثة أماكن (الذاكرة، التخزين المحلي، كوكي) لأن بعض المتصفحات تمنع واحدًا منها.
  */
 export function captureAttribution(): void {
   if (typeof window === "undefined") return;
   // العودة من صفحة البنك أو بوابة الدفع ليست «مصدرًا»: لا أحد يدخل المتجر أول مرة من هذه الصفحات
   if (/^\/(checkout|order)\//.test(window.location.pathname)) return;
+  let now: Attribution;
   try {
-    const now = detectAttribution({
+    now = detectAttribution({
       url: window.location.href,
       referrer: document.referrer,
       userAgent: navigator.userAgent,
       ownHost: window.location.hostname,
     });
-    now.at = new Date().toISOString();
-    const saved = readAttribution();
-    if (now.platform !== "direct" || !saved) localStorage.setItem(STORE_KEY, JSON.stringify(now));
   } catch {
-    // التخزين غير متاح (تصفح خاص مثلًا) — الطلب يُسجَّل بلا مصدر
+    now = { platform: "direct", paid: false, via: "none" };
   }
-}
-
-export function readAttribution(): Attribution | null {
-  if (typeof window === "undefined") return null;
+  now.at = new Date().toISOString();
+  if (now.platform === "direct" && readAttribution()) return;
+  memory = now;
   try {
-    const saved = cleanAttribution(JSON.parse(localStorage.getItem(STORE_KEY) ?? "null"));
-    if (!saved?.at || Date.now() - Date.parse(saved.at) > KEEP_MS) return null;
-    return saved;
+    window.localStorage.setItem(STORE_KEY, JSON.stringify(now));
   } catch {
-    return null;
+    // التخزين المحلي ممنوع — تبقى نسخة الذاكرة والكوكي
+  }
+  try {
+    const secure = window.location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `${ATTRIBUTION_COOKIE}=${encodeAttributionCookie(now)}; Max-Age=${ATTRIBUTION_MAX_AGE}; Path=/; SameSite=Lax${secure}`;
+  } catch {
+    // الكوكيز ممنوعة
   }
 }

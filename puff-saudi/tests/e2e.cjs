@@ -668,6 +668,82 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   await setStock(null);
   check("إعادة المخزون «غير محدود» من اللوحة", (await sql`select stock from variants where id = ${straw.id}`)[0].stock === null);
 
+  // ─────────────── مصدر الطلب عندما لا يرسله المتصفح ───────────────
+  console.log("\n[المصدر] بدائل الخادم");
+  const cookieOf = async (url) => {
+    const ctx = await browser.newContext();
+    const res = await ctx.request.get(`${BASE}${url}`);
+    const set = (res.headersArray().find((h) => h.name.toLowerCase() === "set-cookie" && h.value.startsWith("puff_src=")) || {}).value || "";
+    await ctx.close();
+    return set ? JSON.parse(decodeURIComponent(set.split(";")[0].slice("puff_src=".length))) : null;
+  };
+  const gCookie = await cookieOf("/shop?gclid=E2E&utm_campaign=search-brand");
+  check("المصدر: الخادم يضع كوكي المصدر عند الدخول من رابط إعلان", !!gCookie && gCookie.platform === "google" && gCookie.paid === true && gCookie.campaign === "search-brand", JSON.stringify(gCookie));
+  check("المصدر: سناب بحروفه ScCid", ((await cookieOf("/p/sippy-350-05?ScCid=E2E")) || {}).platform === "snapchat");
+  check("المصدر: لا كوكي للزيارة العادية ولا لملفات الموقع", (await cookieOf("/shop")) === null && (await cookieOf("/icon.svg?utm_source=tiktok")) === null);
+
+  // يطلب عميل من متصفح بحالة معيّنة ويرجع الطلب كما حُفظ
+  const orderFrom = async ({ landing, init, userAgent, strip }) => {
+    const ctx = await browser.newContext({ ...devices["iPhone 13"], ...(userAgent ? { userAgent } : {}) });
+    if (init) await ctx.addInitScript(init);
+    const pg = await ctx.newPage();
+    // «صفحة طلب قديمة»: نحذف المصدر من الطلب المرسل كأن الصفحة فُتحت قبل إضافة الميزة
+    if (strip)
+      await pg.route("**/checkout", (route) => {
+        const req = route.request();
+        if (req.method() !== "POST" || !req.postData()) return route.continue();
+        try {
+          const args = JSON.parse(req.postData());
+          if (!args[0] || !("attributionDiag" in args[0])) return route.continue();
+          delete args[0].attribution;
+          delete args[0].attributionDiag;
+          return route.continue({ postData: JSON.stringify(args) });
+        } catch {
+          return route.continue();
+        }
+      });
+    try {
+      await pg.goto(`${BASE}${landing}`, { waitUntil: "networkidle" });
+      await pg.waitForTimeout(1000);
+      await pg.getByRole("button", { name: /اشترِ الآن/ }).first().click();
+      await pg.waitForURL(/\/checkout/, { timeout: 15000 });
+      await pg.locator("#f-name").waitFor({ timeout: 15000 });
+      await pg.waitForTimeout(2000);
+      await fillCheckout(pg, { phone: "05" + String(Date.now()).slice(-8), email: "src@example.com" });
+      await pg.locator('input[name="payment"]').last().check(); // الدفع عند الاستلام
+      await pg.waitForTimeout(1200);
+      await pg.locator('button[type="submit"]').last().click();
+      await pg.waitForURL(/\/order\/PF\d+/, { timeout: 20000 });
+      return (await sql`select source, attribution from orders where number = ${pg.url().match(/PF\d+/)[0]}`)[0];
+    } catch (e) {
+      return { source: "FAILED: " + e.message.split("\n")[0].slice(0, 90), attribution: {} };
+    } finally {
+      await ctx.close();
+    }
+  };
+  const AD = "/p/sippy-350-05?ttclid=E2E&utm_medium=paid&utm_campaign=nostore";
+  const blocked = {
+    "يرمي خطأ عند لمس التخزين": () => Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("insecure", "SecurityError"); } }),
+    "التخزين غير موجود": () => Object.defineProperty(window, "localStorage", { configurable: true, get() { return null; } }),
+    "الكتابة في التخزين مرفوضة": () => { Storage.prototype.setItem = function () { throw new DOMException("quota", "QuotaExceededError"); }; },
+  };
+  for (const [name, init] of Object.entries(blocked)) {
+    const o = await orderFrom({ landing: AD, init });
+    check(`المصدر: متصفح «${name}» يستطيع الطلب ويُكتب مصدره`, o.source === "tiktok" && o.attribution.paid === true && o.attribution.campaign === "nostore", JSON.stringify(o));
+  }
+  let o = await orderFrom({ landing: AD, strip: true });
+  check("المصدر: صفحة طلب قديمة — المصدر من كوكي الخادم", o.source === "tiktok" && o.attribution.paid === true && o.attribution.note === "cookie:old_client", JSON.stringify(o));
+  const SNAP_UA = devices["iPhone 13"].userAgent + " Snapchat/13.5.0.42 (iPhone14,5; iOS 18.0; gzip)";
+  o = await orderFrom({ landing: "/p/sippy-350-05", userAgent: SNAP_UA, strip: true });
+  check("المصدر: بلا كوكي — من التطبيق الذي أُرسل منه الطلب", o.source === "snapchat" && o.attribution.note === "app:old_client", JSON.stringify(o));
+  o = await orderFrom({ landing: "/p/sippy-350-05", strip: true });
+  check("المصدر: بلا أي دليل — «مباشر» مع السبب، لا طلب بلا مصدر", o.source === "direct" && o.attribution.note === "none:old_client", JSON.stringify(o));
+  check("المصدر: لا طلب جديد بلا مصدر في هذا التشغيل", (await sql`select count(*)::int as c from orders where source is null and created_at > now() - interval '20 minutes'`)[0].c === 0);
+  // «مصدر آخر» يُعرض باسمه في اللوحة
+  o = await orderFrom({ landing: "/p/sippy-350-05?utm_source=chatgpt.com" });
+  await admin.goto(`${BASE}/admin/orders?source=other`);
+  check("المصدر: «مصدر آخر» يظهر باسمه في قائمة الطلبات", o.source === "other" && (await admin.locator("table").innerText()).includes("chatgpt.com"), JSON.stringify(o));
+
   // فصل تيليجرام يحذف رمز البوت من المتجر
   await admin.goto(`${BASE}/admin/settings`);
   // تفريغ خانات البكسلات يوقف المنصات
