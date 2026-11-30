@@ -737,8 +737,12 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   let o = await orderFrom({ landing: AD, strip: true });
   check("المصدر: صفحة طلب قديمة — المصدر من كوكي الخادم", o.source === "tiktok" && o.attribution.paid === true && o.attribution.note === "cookie:old_client", JSON.stringify(o));
   const SNAP_UA = devices["iPhone 13"].userAgent + " Snapchat/13.5.0.42 (iPhone14,5; iOS 18.0; gzip)";
-  o = await orderFrom({ landing: "/p/sippy-350-05", userAgent: SNAP_UA, strip: true });
+  // المتصفح نفسه يكتب الكوكي أيضًا، فنمنع الكوكيز هنا ليبقى الدليل الوحيد هو التطبيق المرسِل
+  const noCookies = () => Object.defineProperty(document, "cookie", { configurable: true, get: () => "", set: () => {} });
+  o = await orderFrom({ landing: "/p/sippy-350-05", userAgent: SNAP_UA, strip: true, init: noCookies });
   check("المصدر: بلا كوكي — من التطبيق الذي أُرسل منه الطلب", o.source === "snapchat" && o.attribution.note === "app:old_client", JSON.stringify(o));
+  o = await orderFrom({ landing: "/p/sippy-350-05", userAgent: SNAP_UA, strip: true });
+  check("المصدر: والكوكي الذي يكتبه المتصفح نفسه يكفي الخادم", o.source === "snapchat" && o.attribution.note === "cookie:old_client", JSON.stringify(o));
   o = await orderFrom({ landing: "/p/sippy-350-05", strip: true });
   check("المصدر: بلا أي دليل — «مباشر» مع السبب، لا طلب بلا مصدر", o.source === "direct" && o.attribution.note === "none:old_client", JSON.stringify(o));
   check("المصدر: لا طلب جديد بلا مصدر في هذا التشغيل", (await sql`select count(*)::int as c from orders where source is null and created_at > now() - interval '20 minutes'`)[0].c === 0);
