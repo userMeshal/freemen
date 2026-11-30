@@ -9,7 +9,7 @@ import { CouponBox, Totals } from "@/components/site/OrderSummary";
 import { useCartQuote } from "@/components/site/useCartQuote";
 import { useCart } from "@/store/cart";
 import { pixel } from "@/lib/pixels";
-import { readAttribution } from "@/lib/attribution";
+import { readAttributionWithDiag } from "@/lib/attribution";
 import { formatAmount } from "@/lib/money";
 import { SAUDI_CITIES } from "@/lib/cities";
 import { placeOrderAction } from "./actions";
@@ -124,6 +124,7 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
     setError(null);
     pixel.addPaymentInfo(quote.total);
     start(async () => {
+      const source = readAttributionWithDiag();
       const res = await placeOrderAction({
         items: items.map((i) => ({ variantId: i.variantId, qty: i.qty })),
         expectedTotal: quote.total,
@@ -132,7 +133,8 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
         paymentMethod,
         ...form,
         note,
-        attribution: readAttribution(),
+        attribution: source.attribution,
+        attributionDiag: source.diag,
       }).catch(() => ({ ok: false as const, error: "تعذّر الاتصال. تحقق من الإنترنت ثم أعد المحاولة." }));
       if (res.ok) {
         setRedirecting(true);

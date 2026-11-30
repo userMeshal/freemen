@@ -2,7 +2,7 @@
  * فحص كشف مصدر الطلب (lib/attribution.ts):  npx tsx tests/attribution.test.ts
  */
 import assert from "node:assert/strict";
-import { cleanAttribution, detectAttribution, sourceText } from "../src/lib/attribution";
+import { cleanAttribution, decodeAttributionCookie, detectAttribution, encodeAttributionCookie, pickAttribution, sourceText } from "../src/lib/attribution";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
 const d = (url: string, referrer = "", userAgent = IPHONE) => detectAttribution({ url: `https://puffsa.com${url}`, referrer, userAgent, ownHost: "puffsa.com" });
@@ -49,6 +49,47 @@ const cleaned = cleanAttribution({ platform: "tiktok", paid: "yes", via: "zzz", 
 assert.deepEqual([cleaned?.paid, cleaned?.via, cleaned?.landing, cleaned?.at, "extra" in (cleaned ?? {})], [false, "none", undefined, undefined, false]);
 assert.ok(cleaned?.campaign && !/[<>]/.test(cleaned.campaign) && cleaned.campaign.length <= 120);
 
+// تطبيقات أندرويد ترسل المُحيل باسم الحزمة
+assert.deepEqual([d("/", "android-app://com.zhiliaoapp.musically/", "Mozilla/5.0 (Linux; Android 14)").platform, d("/", "android-app://com.zhiliaoapp.musically/", "Mozilla/5.0 (Linux; Android 14)").via], ["tiktok", "app"]);
+assert.equal(d("/", "android-app://com.snapchat.android/", "Mozilla/5.0 (Linux; Android 14)").platform, "snapchat");
+
+// الكوكي: يُقرأ ما كُتب، ويُرفض القديم والتالف
+const now = new Date().toISOString();
+const cookie = encodeAttributionCookie({ platform: "google", paid: true, via: "click_id", at: now });
+assert.equal(decodeAttributionCookie(cookie)?.platform, "google");
+assert.equal(decodeAttributionCookie(encodeAttributionCookie({ platform: "google", paid: true, via: "click_id", at: new Date(Date.now() - 31 * 864e5).toISOString() })), null);
+// مشفّرة مرتين (كتبها الخادم وقرأها المتصفح) أو غير مشفّرة (قرأها الخادم)
+assert.equal(decodeAttributionCookie(encodeURIComponent(cookie))?.platform, "google");
+assert.equal(decodeAttributionCookie(decodeURIComponent(cookie))?.platform, "google");
+assert.equal(decodeAttributionCookie("%7Bnot-json"), null);
+assert.equal(decodeAttributionCookie(undefined), null);
+
+// اختيار المصدر عند إنشاء الطلب
+const TT = { platform: "tiktok" as const, paid: true, via: "click_id" as const, at: now };
+const DIRECT = { platform: "direct" as const, paid: false, via: "none" as const, at: now };
+const SAFARI = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1";
+const pick = (o: Partial<Parameters<typeof pickAttribution>[0]>) => pickAttribution({ client: null, diag: "empty", cookie: null, userAgent: SAFARI, previous: null, ...o });
+// ما أرسله المتصفح هو الأصل، بلا ملاحظة
+assert.deepEqual(pick({ client: TT, cookie: { ...TT, platform: "snapchat" } }), TT);
+// المتصفح لم يرسل شيئًا: كوكي الخادم
+assert.deepEqual([pick({ cookie: TT }).platform, pick({ cookie: TT }).paid, pick({ cookie: TT }).note], ["tiktok", true, "cookie:empty"]);
+// صفحة طلب قديمة لا ترسل سبب الغياب
+assert.equal(pick({ cookie: TT, diag: undefined }).note, "cookie:old_client");
+// لا كوكي: التطبيق الذي أُرسل منه الطلب
+assert.deepEqual([pick({ userAgent: SAFARI + " Snapchat/13.5" }).platform, pick({ userAgent: SAFARI + " Snapchat/13.5" }).note], ["snapchat", "app:empty"]);
+// ثم آخر طلب للعميل نفسه
+assert.deepEqual([pick({ previous: { ...TT, note: "cookie:empty" } }).platform, pick({ previous: { ...TT, note: "cookie:empty" } }).note], ["tiktok", "previous_order:empty"]);
+// لا دليل إطلاقًا: «مباشر» مع سبب مكتوب — لا يبقى طلب بلا مصدر
+assert.deepEqual([pick({ diag: "storage_error" }).platform, pick({ diag: "storage_error" }).note], ["direct", "none:storage_error"]);
+// المتصفح قال «مباشر»: يُعتمد، إلا إذا وُجد دليل أقوى
+assert.deepEqual(pick({ client: DIRECT, diag: "ok" }), DIRECT);
+assert.deepEqual([pick({ client: DIRECT, diag: "ok", cookie: TT }).platform, pick({ client: DIRECT, diag: "ok", cookie: TT }).note], ["tiktok", "cookie:ok"]);
+assert.equal(pick({ client: DIRECT, diag: "ok", previous: TT }).platform, "direct");
+// سبب غير معروف من متصفح معبوث به لا يُكتب كما هو
+assert.equal(pick({ diag: "<script>" }).note, "none:unknown");
+
+// «مصدر آخر» يُعرض باسمه
+assert.equal(sourceText({ platform: "other", paid: false, source: "chatgpt.com" }, true), "chatgpt.com");
 assert.equal(sourceText({ platform: "tiktok", paid: true }, true), "تيك توك · إعلان");
 assert.equal(sourceText(null), "غير معروف");
 console.log("✓ attribution: كل الفحوص نجحت");

@@ -25,6 +25,22 @@ export const metadata = { title: "تفاصيل الطلب" };
 
 const FLOW: Exclude<OrderStatus, "cancelled">[] = ["pending", "processing", "shipped", "delivered"];
 
+const NOTE_HOW: Record<string, string> = {
+  cookie: "رابط الإعلان الذي دخل منه (محفوظ من الخادم)",
+  app: "التطبيق الذي أُرسل منه الطلب",
+  previous_order: "طلب سابق للعميل نفسه",
+  none: "لا دليل على منصة — اعتُبر مباشرًا",
+};
+const NOTE_WHY: Record<string, string> = {
+  old_client: "صفحة طلب قديمة مفتوحة من قبل التحديث",
+  empty: "لم تُسجَّل الزيارة في المتصفح",
+  storage_error: "المتصفح يمنع التخزين",
+  invalid: "البيانات المحفوظة تالفة",
+  expired: "آخر زيارة مسجَّلة أقدم من 30 يومًا",
+  ok: "المتصفح سجّلها «مباشر» ووُجد دليل أقوى",
+  unknown: "سبب غير معروف",
+};
+
 const VIA_LABEL: Record<Attribution["via"], string> = {
   click_id: "معرّف نقرة أضافته المنصة للرابط",
   utm: "وسوم UTM في رابط الإعلان",
@@ -210,6 +226,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
 
           <Card title="مصدر الطلب">
             {order.attribution ? (
+              <>
               <DefList
                 items={[
                   ["المنصة", SOURCE_LABEL[order.attribution.platform]],
@@ -231,6 +248,13 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   ["وقت الزيارة", fmtDateTime(order.attribution.at)],
                 ]}
               />
+              {order.attribution.note ? (
+                <p className="mt-3 rounded-xl bg-paper-card px-3.5 py-2.5 text-xs leading-relaxed text-ink-mute">
+                  متصفح العميل لم يرسل مصدر الزيارة ({NOTE_WHY[order.attribution.note.split(":")[1]] ?? "سبب غير معروف"})، فحُدد المصدر من:{" "}
+                  <b>{NOTE_HOW[order.attribution.note.split(":")[0]] ?? "بديل"}</b>.
+                </p>
+              ) : null}
+              </>
             ) : (
               <p className="text-sm text-ink-mute">غير معروف — الطلب أُنشئ قبل تفعيل تسجيل المصدر، أو أن متصفح العميل يمنع التخزين.</p>
             )}

@@ -1,6 +1,7 @@
 "use server";
 
 import { cleanAttribution } from "@/lib/attribution";
+import { resolveOrderAttribution } from "@/lib/attribution-server";
 import { queueOrderNotification } from "@/lib/notify";
 import { z } from "zod";
 import { and, eq, sql as dsql } from "drizzle-orm";
@@ -43,6 +44,8 @@ const checkoutSchema = z.object({
   note: z.string().trim().max(500).optional(),
   /** مصدر الزيارة كما حفظه المتصفح — يُنظَّف بـ cleanAttribution قبل الحفظ، ولا يُرفض الطلب بسببه أبدًا */
   attribution: z.unknown().optional(),
+  /** لماذا لم يجد المتصفح المصدر في تخزينه (للتشخيص). غيابه يعني صفحة طلب قديمة */
+  attributionDiag: z.unknown().optional(),
 });
 
 export type CheckoutInput = z.input<typeof checkoutSchema>;
@@ -149,7 +152,11 @@ export async function placeOrderAction(input: CheckoutInput): Promise<CheckoutRe
       address: { city: data.city, shortAddress, ...(data.street ? { street: data.street } : {}) },
       note: data.note,
       loggedInCustomerId: customer?.id ?? null,
-      attribution: cleanAttribution(data.attribution),
+      attribution: await resolveOrderAttribution(data.attribution, data.attributionDiag, phone).catch((e) => {
+        // المصدر معلومة إضافية: أي خطأ في تحديده لا يمنع الطلب
+        console.error("[attribution] resolve failed", e);
+        return cleanAttribution(data.attribution);
+      }),
     });
   } catch (e) {
     if (e instanceof CheckoutError) return { ok: false, error: e.message, code: e.code };

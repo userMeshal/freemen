@@ -1,7 +1,8 @@
 "use client";
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { safeStorage } from "@/lib/safe-storage";
 
 export type CartItem = {
   variantId: number;
@@ -72,6 +73,11 @@ export const useCart = create<CartState>()(
     }),
     {
       name: "puff-cart-v1",
+      // على الخادم لا تخزين (كما كان)؛ في المتصفح تخزين لا يتعطل حتى لو مُنع localStorage
+      storage: createJSONStorage(() => {
+        if (typeof window === "undefined") throw new Error("no browser storage on the server");
+        return safeStorage;
+      }),
       partialize: (s) => ({ items: s.items, coupon: s.coupon }),
       onRehydrateStorage: () => (state) => {
         if (state) state.hydrated = true;
