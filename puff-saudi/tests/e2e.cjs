@@ -675,7 +675,10 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
     const res = await ctx.request.get(`${BASE}${url}`);
     const set = (res.headersArray().find((h) => h.name.toLowerCase() === "set-cookie" && h.value.startsWith("puff_src=")) || {}).value || "";
     await ctx.close();
-    return set ? JSON.parse(decodeURIComponent(set.split(";")[0].slice("puff_src=".length))) : null;
+    if (!set) return null;
+    // كما يقرؤها المتصفح: القيمة مشفّرة مرة واحدة
+    const value = decodeURIComponent(set.split(";")[0].slice("puff_src=".length));
+    return value.startsWith("{") ? JSON.parse(value) : { platform: "DOUBLE-ENCODED: " + value.slice(0, 30) };
   };
   const gCookie = await cookieOf("/shop?gclid=E2E&utm_campaign=search-brand");
   check("المصدر: الخادم يضع كوكي المصدر عند الدخول من رابط إعلان", !!gCookie && gCookie.platform === "google" && gCookie.paid === true && gCookie.campaign === "search-brand", JSON.stringify(gCookie));

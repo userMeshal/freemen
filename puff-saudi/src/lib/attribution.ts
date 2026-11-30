@@ -253,7 +253,9 @@ export const encodeAttributionCookie = (a: Attribution) => encodeURIComponent(JS
 export function decodeAttributionCookie(value: string | null | undefined): Attribution | null {
   if (!value) return null;
   try {
-    const text = value.startsWith("%") ? decodeURIComponent(value) : value;
+    // القيمة قد تصل مشفّرة مرة (كتبها المتصفح) أو مرتين (كتبها الخادم ثم قُرئت من document.cookie) أو غير مشفّرة
+    let text = value;
+    for (let i = 0; i < 2 && text.startsWith("%"); i++) text = decodeURIComponent(text);
     return fresh(cleanAttribution(JSON.parse(text)));
   } catch {
     return null;

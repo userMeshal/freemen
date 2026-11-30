@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ADMIN_COOKIE, verifySession } from "@/lib/session";
-import { ATTRIBUTION_COOKIE, ATTRIBUTION_MAX_AGE, detectAttribution, encodeAttributionCookie } from "@/lib/attribution";
+import { ATTRIBUTION_COOKIE, ATTRIBUTION_MAX_AGE, detectAttribution } from "@/lib/attribution";
 
 /**
  * 1) حماية لوحة التحكم: أي مسار تحت /admin (عدا صفحة الدخول) يتطلب جلسة مدير صالحة.
@@ -35,7 +35,8 @@ function rememberSource(req: NextRequest) {
     });
     if (found.platform !== "direct") {
       found.at = new Date().toISOString();
-      res.cookies.set(ATTRIBUTION_COOKIE, encodeAttributionCookie(found), {
+      // Next يشفّر قيمة الكوكي بنفسه، فنعطيه النص كما هو
+      res.cookies.set(ATTRIBUTION_COOKIE, JSON.stringify(found), {
         maxAge: ATTRIBUTION_MAX_AGE,
         path: "/",
         sameSite: "lax",

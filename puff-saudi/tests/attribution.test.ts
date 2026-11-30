@@ -58,6 +58,9 @@ const now = new Date().toISOString();
 const cookie = encodeAttributionCookie({ platform: "google", paid: true, via: "click_id", at: now });
 assert.equal(decodeAttributionCookie(cookie)?.platform, "google");
 assert.equal(decodeAttributionCookie(encodeAttributionCookie({ platform: "google", paid: true, via: "click_id", at: new Date(Date.now() - 31 * 864e5).toISOString() })), null);
+// مشفّرة مرتين (كتبها الخادم وقرأها المتصفح) أو غير مشفّرة (قرأها الخادم)
+assert.equal(decodeAttributionCookie(encodeURIComponent(cookie))?.platform, "google");
+assert.equal(decodeAttributionCookie(decodeURIComponent(cookie))?.platform, "google");
 assert.equal(decodeAttributionCookie("%7Bnot-json"), null);
 assert.equal(decodeAttributionCookie(undefined), null);
 
