@@ -577,13 +577,12 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   let mo = await startOnlineOrder("0541110001");
   const mNum = mo.number;
   check("المصدر: العودة من بوابة الدفع لا تغيّر المصدر، وإعلان سناب يُسجَّل", mo.source === "snapchat" && mo.attribution.paid === true && mo.attribution.via === "utm" && mo.attribution.campaign === "snap-video", JSON.stringify([mo.source, mo.attribution]));
-  // العميل دفع عند البوابة مبلغًا غير مبلغ الطلب: لا يُعتمد
-  await d.click("#approve-wrong");
+  // بطاقة مرفوضة
+  await d.click("#decline");
   await d.waitForURL(/\/checkout\/return\?/, { timeout: 15000 });
   await d.waitForTimeout(1500);
   mo = await orderNow(mo.id);
-  check("دفع بمبلغ لا يطابق الطلب لا يُعتمد", mo.payment_status !== "paid", mo.payment_status);
-  check("ويُعلَّم في محاولات الدفع للمراجعة", (await sql`select count(*)::int as c from payment_attempts where order_id=${mo.id} and status='mismatch'`)[0].c === 1);
+  check("بطاقة مرفوضة: الطلب «failed» وصفحة الفشل تظهر", mo.payment_status === "failed" && (await d.locator("main").innerText()).includes("لم تكتمل عملية الدفع"), mo.payment_status);
   check("إشعارات الجوال: لا إشعار لطلب لم يُدفع", !(await pushMessages()).some((x) => x.data.title.includes(mNum)));
   check("تيليجرام: لا إشعار لطلب لم يُدفع", !(await tgMessages()).some((x) => x.text.includes(mNum)));
   // اللوحة: الطلب غير المدفوع لا يظهر في «الطلبات» بل في «سلات متروكة»
@@ -595,14 +594,14 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   check("اللوحة: رابط واتساب للعميل في السلة المتروكة", (await abandonedRow.locator('a[href="https://wa.me/966541110001"]').count()) === 1);
   await admin.goto(`${BASE}/admin/orders?view=all`);
   check("اللوحة: تبويب «الكل» يعرض الطلب أيضًا", (await admin.locator("table").innerText()).includes(mNum));
-  // إعادة المحاولة: دفع صحيح
+  // إعادة المحاولة ببطاقة مقبولة
   await d.getByRole("button", { name: /إعادة محاولة الدفع/ }).click();
   await d.waitForURL(/127\.0\.0\.1:401[01]\//, { timeout: 20000 });
   await d.click("#approve");
   await d.waitForURL(/\/order\/PF\d+/, { timeout: 30000 });
   await d.waitForTimeout(1500);
   mo = await orderNow(mo.id);
-  check("الدفع الصحيح بعدها يُعتمد — «paid» و«processing»", mo.payment_status === "paid" && mo.status === "processing", JSON.stringify([mo.payment_status, mo.status]));
+  check("إعادة المحاولة بدفع مقبول — «paid» و«processing»", mo.payment_status === "paid" && mo.status === "processing", JSON.stringify([mo.payment_status, mo.status]));
   const paidPush = await pushWaitFor(mNum);
   check("إشعارات الجوال: إشعار عند اكتمال الدفع الإلكتروني", !!paidPush && paidPush.data.title.includes("199") && paidPush.data.body.includes("مدفوع إلكترونيًا"), paidPush && JSON.stringify(paidPush.data));
   const paidMsg = await tgWaitFor(mNum);
@@ -615,6 +614,19 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   await admin.goto(`${BASE}/admin/orders?view=abandoned`);
   check("اللوحة: ويخرج من «سلات متروكة»", (await admin.locator("tr", { hasText: mNum }).count()) === 0);
   check("الإجمالي 174 + 25 = 199 ر.س", mo.total === 19900, String(mo.total));
+
+  // دُفع عند البوابة مبلغ غير مبلغ الطلب: لا يُعتمد، يُعلَّم للمراجعة، ولا تُفتح للعميل صفحة دفع ثانية
+  let mw = await startOnlineOrder("0541110006");
+  await d.click("#approve-wrong");
+  await d.waitForURL(/\/checkout\/return\?/, { timeout: 15000 });
+  await d.waitForTimeout(1500);
+  mw = await orderNow(mw.id);
+  check("دفع بمبلغ لا يطابق الطلب لا يُعتمد", mw.payment_status !== "paid", mw.payment_status);
+  check("ويُعلَّم في محاولات الدفع للمراجعة", (await sql`select count(*)::int as c from payment_attempts where order_id=${mw.id} and status='mismatch'`)[0].c === 1);
+  await d.goto(`${BASE}/order/${mw.number}?t=${mw.access_token}`, { waitUntil: "networkidle" });
+  await d.getByRole("button", { name: /أكمل الدفع الآن/ }).click();
+  await d.waitForTimeout(2500);
+  check("ولا تُفتح للعميل صفحة دفع ثانية (حتى لا يدفع مرتين)", new URL(d.url()).pathname.startsWith("/order/") && (await d.locator("main").innerText()).includes("لا تدفع مرة أخرى"));
 
   // العميل يدفع ثم يغلق المتصفح قبل العودة: إشعار البوابة وحده يؤكد الطلب
   let mo2 = await startOnlineOrder("0541110002");

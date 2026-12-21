@@ -162,6 +162,19 @@ export async function syncOrderPayment(order: OrderRow): Promise<PaymentOutcome>
   return "pending";
 }
 
+/**
+ * هل وصل لهذا الطلب دفع عند البوابة لم نعتمده (مبلغ أو مرجع لا يطابق)؟ عندها لا نفتح صفحة دفع جديدة
+ * حتى لا يدفع العميل مرتين — الطلب يحتاج مراجعة التاجر.
+ */
+export async function hasUnresolvedPayment(orderId: number): Promise<boolean> {
+  const rows = await db
+    .select({ id: paymentAttempts.id })
+    .from(paymentAttempts)
+    .where(and(eq(paymentAttempts.orderId, orderId), eq(paymentAttempts.status, "mismatch")))
+    .limit(1);
+  return rows.length > 0;
+}
+
 /** آخر بوابة جُرّبت لهذا الطلب — لإعادة المحاولة بالبوابة الأخرى */
 export async function lastGatewayTried(orderId: number): Promise<Gateway | null> {
   const rows = await db

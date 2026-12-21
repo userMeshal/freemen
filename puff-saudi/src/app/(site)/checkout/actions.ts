@@ -11,7 +11,7 @@ import { clientIp, getCustomer } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limit";
 import { normalizeSaudiPhone, normalizeShortAddress, toLatinDigits } from "@/lib/normalize";
 import { CheckoutError, createOrder } from "@/lib/orders";
-import { availableGateways, lastGatewayTried, startPayment, syncOrderPayment } from "@/lib/payments";
+import { availableGateways, hasUnresolvedPayment, lastGatewayTried, startPayment, syncOrderPayment } from "@/lib/payments";
 import { getSettings, onlineProvider } from "@/lib/settings";
 
 const text = (min: number, max: number) =>
@@ -161,6 +161,9 @@ export async function retryPaymentAction(input: { number: string; token: string 
   // ربما دُفع فعلًا ولم يصلنا التأكيد بعد: نسأل البوابة قبل فتح صفحة دفع جديدة حتى لا يدفع العميل مرتين
   if ((await syncOrderPayment(order).catch(() => "pending")) === "paid") {
     return { ok: true, redirect: `/order/${order.number}?t=${order.accessToken}&new=1`, external: false };
+  }
+  if (await hasUnresolvedPayment(order.id)) {
+    return { ok: false, error: "وصلتنا عملية دفع لهذا الطلب تحتاج مراجعة. لا تدفع مرة أخرى — تواصل معنا وسنؤكد طلبك." };
   }
   try {
     const { url } = await startPayment(order, { avoid: await lastGatewayTried(order.id) });
