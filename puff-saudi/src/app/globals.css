@@ -110,6 +110,8 @@
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
     scroll-padding-top: var(--header-h);
+    /* أي عنصر يخرج عن عرض الشاشة لا يوسّع الصفحة: على الجوال كان ذلك يصغّر الصفحة كلها ويزيح أماكن اللمس */
+    overflow-x: clip;
   }
   html.lenis,
   html.lenis body {

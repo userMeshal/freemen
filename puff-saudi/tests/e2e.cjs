@@ -131,6 +131,7 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
     Object.defineProperty(Notification, "permission", { get: () => "granted" });
   }, pushDevice);
   const admin = await adminCtx.newPage();
+  admin.on("dialog", (dlg) => dlg.accept());
   watch(admin, "admin");
   await admin.goto(`${BASE}/admin`);
   check("غير المسجّل يُحوَّل لصفحة الدخول", admin.url().includes("/admin/login"));
@@ -222,7 +223,15 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
 
   // ─────────────── بوابتا الدفع Paylink و Telr: المفاتيح من اللوحة ───────────────
   console.log("\n[البوابات] ربط Paylink و Telr من اللوحة");
-  await sql`delete from settings where key = 'gateways'`;
+  await admin.goto(`${BASE}/admin/settings`);
+  // تشغيل سابق قد يكون ترك مفاتيح محفوظة: نحذفها من اللوحة نفسها لتعود الحالة «غير مربوط»
+  for (const gw of ["paylink", "telr"]) {
+    const remove = admin.locator(`[data-gateway="${gw}"]`).getByRole("button", { name: "حذف المفاتيح" });
+    if (await remove.count()) {
+      await remove.click();
+      await admin.locator(`[data-gateway="${gw}"]`).getByRole("button", { name: /حفظ والتحقق/ }).waitFor({ timeout: 10000 });
+    }
+  }
   await admin.goto(`${BASE}/admin/settings`);
   check("البوابات: قبل الربط لا يُعرض الدفع الإلكتروني كمتاح", (await admin.locator("section", { hasText: "وسائل الدفع" }).first().innerText()).includes("الدفع الإلكتروني غير متاح"));
   const plCard = admin.locator('[data-gateway="paylink"]');
@@ -234,7 +243,7 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   };
   await fillPaylink("wrong-secret-value");
   await admin.waitForTimeout(1800);
-  check("البوابات: مفتاح Paylink خاطئ يُرفض ولا يُحفظ", (await plCard.innerText()).includes("Paylink رفض المفاتيح") && !(await sql`select value from settings where key='gateways'`)[0]);
+  check("البوابات: مفتاح Paylink خاطئ يُرفض ولا يُحفظ", (await plCard.innerText()).includes("Paylink رفض المفاتيح") && !((await sql`select value from settings where key='gateways'`)[0] || { value: {} }).value.paylink);
   await fillPaylink("paylink-test-secret");
   await plCard.getByText("API ID المحفوظ").waitFor({ timeout: 10000 });
   const tlCard = admin.locator('[data-gateway="telr"]');
@@ -364,6 +373,9 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
 
   await m.goto(`${BASE}/checkout`, { waitUntil: "networkidle" });
   await m.waitForTimeout(2000);
+  // زر الدفع بمبلغ فيه كسور (طلب عليه كوبون) كان يخرج عن عرض الجوال فيصغّر الصفحة كلها
+  check("إتمام الطلب على الجوال: الصفحة بعرض الشاشة مع كوبون (لا تصغير)", await m.evaluate(() => window.innerWidth === document.documentElement.clientWidth && document.documentElement.scrollWidth <= window.innerWidth + 1), JSON.stringify(await m.evaluate(() => [window.innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth])));
+  check("وزر الدفع داخل حدود الشاشة", await m.evaluate(() => { const r = [...document.querySelectorAll('button[type="submit"]')].pop().getBoundingClientRect(); return r.left >= 0 && r.right <= document.documentElement.clientWidth; }));
   // التحقق من الحقول
   await m.locator('button[type="submit"]').last().click();
   await m.waitForTimeout(1500);
@@ -686,7 +698,6 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   console.log("\n[7] إلغاء الطلب من اللوحة");
   await admin.goto(`${BASE}/admin/orders/${codOrder.id}`);
   await admin.waitForTimeout(600);
-  admin.on("dialog", (dlg) => dlg.accept());
   const cancelBtn = admin.getByRole("button", { name: /إلغاء الطلب/ }).first();
   if (await cancelBtn.count()) {
     await cancelBtn.click();
