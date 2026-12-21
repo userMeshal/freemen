@@ -6,7 +6,7 @@ import { getCustomer } from "@/lib/auth";
 import { formatAmount } from "@/lib/money";
 import { displayPhone } from "@/lib/normalize";
 import { getOrderByNumber, ORDER_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATUS_LABEL } from "@/lib/orders";
-import { edfapayConfigured, moyasarKeysPresent } from "@/lib/settings";
+import { getSettings, onlineProviders } from "@/lib/settings";
 import { TLink } from "@/components/site/Transition";
 import { Reveal, SplitText } from "@/components/ui/Reveal";
 import { OrderClient, RetryPayment } from "./OrderClient";
@@ -43,7 +43,7 @@ export default async function OrderPage({ params, searchParams }: Props) {
   const cancelled = order.status === "cancelled";
   const stepIndex = STEPS.findIndex((s) => s.key === order.status);
   const awaitingPayment = order.paymentMethod !== "cod" && order.paymentStatus !== "paid" && !cancelled;
-  const canPayNow = order.paymentMethod === "moyasar" ? moyasarKeysPresent() : edfapayConfigured();
+  const canPayNow = awaitingPayment ? onlineProviders(await getSettings()).length > 0 : false;
   const isNew = sp.new === "1" && !awaitingPayment;
   const publicEvents = order.events.filter((e) => e.isPublic);
 

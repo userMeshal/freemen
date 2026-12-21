@@ -1,74 +1,47 @@
 import { asc } from "drizzle-orm";
-import { CheckCircle2, XCircle } from "lucide-react";
 import { db } from "@/db";
 import { admins } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
-import { edfapayConfigured, getSettings, moyasarKeysPresent, siteUrl } from "@/lib/settings";
-import { listWebhooks, MoyasarIpNotAllowedError, moyasarMode, moyasarOutboundIp, moyasarProxyConfigured } from "@/lib/moyasar";
+import { getSettings, onlineProviders, siteUrl } from "@/lib/settings";
+import { gatewayOverview } from "@/lib/payments/credentials";
 import { pushOverview } from "@/lib/push";
 import { readTelegram, telegramLink } from "@/lib/telegram";
 import { fmtDate, halalasToInput } from "@/lib/admin-utils";
-import { Badge, btnCls, Card, Checkbox, Field, Input, PageHeader, Textarea } from "@/components/admin/ui";
+import { Badge, btnCls, Card, Checkbox, Field, Input, PageHeader, Select } from "@/components/admin/ui";
 import { ActionForm, ConfirmButton, CopyField, SubmitButton } from "@/components/admin/client";
 import { PushCard } from "@/components/admin/PushCard";
 import {
   addAdminAction,
   changePasswordAction,
-  connectMoyasarWebhookAction,
   disconnectTelegramAction,
   linkTelegramAction,
   removeAdminAction,
+  removeGatewayAction,
   removeTelegramChatAction,
   saveMarketingAction,
+  savePaylinkAction,
   savePaymentAction,
   saveStoreInfoAction,
   saveTelegramTokenAction,
+  saveTelrAction,
   testTelegramAction,
 } from "./actions";
 
 export const metadata = { title: "الإعدادات" };
 
-function Check({ ok, children }: { ok: boolean; children: React.ReactNode }) {
-  return (
-    <li className="flex items-center gap-2 text-sm">
-      {ok ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" /> : <XCircle className="h-4 w-4 shrink-0 text-coral" />}
-      <span>{children}</span>
-    </li>
-  );
-}
-
 export default async function AdminSettingsPage() {
   const me = await requireAdmin();
-  const [s, adminRows, telegram, push] = await Promise.all([
+  const [s, adminRows, telegram, push, gateways] = await Promise.all([
     getSettings(),
     db.select().from(admins).orderBy(asc(admins.id)),
     readTelegram(),
     pushOverview(),
+    gatewayOverview(),
   ]);
 
-  const hasKey = edfapayConfigured();
-  const hasSecret = Boolean(process.env.EDFAPAY_WEBHOOK_SECRET);
-  const env = process.env.EDFAPAY_ENV === "production" ? "production" : "sandbox";
-  const webhookUrl = `${siteUrl()}/api/webhooks/edfapay`;
-  const hasBlob = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
-  const hasMoyasar = moyasarKeysPresent();
-  const mode = moyasarMode();
-  const moyasarWebhookUrl = `${siteUrl()}/api/webhooks/moyasar`;
-  // حالة ربط الإشعارات تُقرأ من حساب ميسر مباشرة (إن تعذّر الاتصال نعرضها «غير معروفة»)
-  let moyasarWebhook: "verified" | "pending" | "missing" | "unknown" = "unknown";
-  let moyasarIpBlocked = false;
-  if (hasMoyasar) {
-    try {
-      const hook = (await listWebhooks()).find((w) => w.url === moyasarWebhookUrl);
-      moyasarWebhook = !hook ? "missing" : hook.verified === false ? "pending" : "verified";
-    } catch (e) {
-      moyasarWebhook = "unknown";
-      moyasarIpBlocked = e instanceof MoyasarIpNotAllowedError;
-    }
-  }
-  // عند رفض العنوان (أو مع المفاتيح الحيّة) نعرض العنوان الذي يخرج منه الاتصال فعلًا لمطابقته مع قائمة ميسر
-  const outboundIp = hasMoyasar && (moyasarIpBlocked || mode === "live") ? await moyasarOutboundIp() : null;
-  const noPayment = !s.codEnabled && !(s.edfapayEnabled && hasKey) && !(s.moyasarEnabled && hasMoyasar);
+  const active = onlineProviders(s);
+  const noPayment = !s.codEnabled && !active.length;
+  const site = siteUrl();
 
   return (
     <>
@@ -169,140 +142,156 @@ export default async function AdminSettingsPage() {
           </ActionForm>
         </Card>
 
-        <Card title="وسائل الدفع">
+        <Card title="وسائل الدفع" className="xl:col-span-2">
           {noPayment ? (
             <p className="mb-4 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm font-medium leading-7 text-amber-800">
-              لا توجد وسيلة دفع متاحة للعملاء حاليًا. أضف مفاتيح ميسر (أو EdfaPay) في متغيرات البيئة أو فعّل الدفع عند الاستلام.
+              لا توجد وسيلة دفع متاحة للعملاء حاليًا — لا أحد يستطيع الطلب. أضف مفاتيح Paylink أو Telr في البطاقتين أدناه، أو فعّل الدفع عند الاستلام.
             </p>
           ) : null}
           <ActionForm action={savePaymentAction} className="space-y-4">
-            <div className="rounded-xl border border-line p-4">
-              <Checkbox name="moyasarEnabled" defaultChecked={s.moyasarEnabled} label={<strong>الدفع الإلكتروني عبر ميسر (Moyasar)</strong>} />
-              <p className="mt-1.5 text-xs leading-relaxed text-ink-mute">
-                مدى، فيزا وماستركارد داخل الموقع. له الأولوية على EdfaPay عندما تكون مفاتيحه مضبوطة.
-              </p>
-              <div className="mt-3 space-y-2 border-t border-line pt-3">
-                <Checkbox name="moyasarApplePay" defaultChecked={s.moyasarApplePay} label="إظهار Apple Pay (بعد تسجيل الدومين في لوحة ميسر)" />
-                <Checkbox name="moyasarStcPay" defaultChecked={s.moyasarStcPay} label="إظهار STC Pay (إن كان مفعّلًا في حسابك لدى ميسر)" />
+            <div className="grid gap-4 md:grid-cols-3">
+              <div className="rounded-xl border border-line p-4">
+                <Checkbox name="paylinkEnabled" defaultChecked={s.paylinkEnabled} label={<strong>الدفع الإلكتروني عبر Paylink</strong>} />
+                <p className="mt-1.5 text-xs leading-relaxed text-ink-mute">
+                  {gateways.paylink.saved ? "المفاتيح محفوظة." : "يحتاج مفاتيح Paylink (البطاقة أدناه) ليعمل."}
+                </p>
               </div>
-              <Field
-                label="ملف التحقق من دومين Apple Pay"
-                className="mt-3"
-                hint="من لوحة ميسر ← Apple Pay Domains: أضف الدومين، نزّل ملف التحقق، افتحه والصق محتواه هنا ثم احفظ، ثم اضغط Validate في لوحة ميسر."
-              >
-                <Textarea name="applePayDomainFile" dir="ltr" rows={3} defaultValue={s.applePayDomainFile} className="font-mono text-[11px]" />
-              </Field>
+              <div className="rounded-xl border border-line p-4">
+                <Checkbox name="telrEnabled" defaultChecked={s.telrEnabled} label={<strong>الدفع الإلكتروني عبر Telr</strong>} />
+                <p className="mt-1.5 text-xs leading-relaxed text-ink-mute">{gateways.telr.saved ? "المفاتيح محفوظة." : "يحتاج مفاتيح Telr (البطاقة أدناه) ليعمل."}</p>
+              </div>
+              <div className="rounded-xl border border-line p-4">
+                <Checkbox name="codEnabled" defaultChecked={s.codEnabled} label={<strong>الدفع عند الاستلام</strong>} />
+                <Field label="رسوم الدفع عند الاستلام (ر.س)" className="mt-3 max-w-[220px]" hint="0 = بدون رسوم">
+                  <Input name="codFee" dir="ltr" inputMode="decimal" defaultValue={halalasToInput(s.codFee)} />
+                </Field>
+              </div>
             </div>
-            <div className="rounded-xl border border-line p-4">
-              <Checkbox name="edfapayEnabled" defaultChecked={s.edfapayEnabled} label={<strong>الدفع الإلكتروني عبر EdfaPay</strong>} />
-              <p className="mt-1.5 text-xs leading-relaxed text-ink-mute">
-                مدى، فيزا، ماستركارد و Apple Pay — تظهر في صفحة الدفع بحسب ما هو مفعّل في حسابك لدى EdfaPay.
-              </p>
-            </div>
-            <div className="rounded-xl border border-line p-4">
-              <Checkbox name="codEnabled" defaultChecked={s.codEnabled} label={<strong>الدفع عند الاستلام</strong>} />
-              <Field label="رسوم الدفع عند الاستلام (ر.س)" className="mt-3 max-w-[220px]" hint="0 = بدون رسوم">
-                <Input name="codFee" dir="ltr" inputMode="decimal" defaultValue={halalasToInput(s.codFee)} />
-              </Field>
-            </div>
+            <Field
+              label="البوابة الأساسية"
+              className="max-w-sm"
+              hint="العميل يرى خيارًا واحدًا «دفع إلكتروني» ويُحوَّل لهذه البوابة. الأخرى بديل تلقائي: تُستعمل إن تعذّرت الأساسية، وعند إعادة المحاولة بعد فشل الدفع."
+            >
+              <Select name="primaryGateway" defaultValue={s.primaryGateway}>
+                <option value="paylink">Paylink</option>
+                <option value="telr">Telr</option>
+              </Select>
+            </Field>
+            <p className="text-sm">
+              الوضع الآن:{" "}
+              <b>
+                {active.length
+                  ? `الدفع الإلكتروني يعمل عبر ${active.map((g) => (g === "paylink" ? "Paylink" : "Telr")).join(" ثم ")}`
+                  : "الدفع الإلكتروني غير متاح"}
+                {s.codEnabled ? " + الدفع عند الاستلام" : ""}
+              </b>
+            </p>
             <SubmitButton>حفظ إعدادات الدفع</SubmitButton>
           </ActionForm>
         </Card>
 
         <Card
-          title="حالة ربط ميسر (Moyasar)"
+          title="مفاتيح Paylink (بي لينك)"
           actions={
-            hasMoyasar ? (
-              <Badge tone={mode === "live" ? "green" : "amber"}>{mode === "live" ? "مفاتيح حيّة (Live)" : mode === "test" ? "مفاتيح اختبار (Test)" : "مفاتيح غير معروفة النوع"}</Badge>
-            ) : null
+            <Badge tone={gateways.paylink.saved ? (gateways.paylink.mode === "live" ? "green" : "amber") : "neutral"}>
+              {gateways.paylink.saved ? (gateways.paylink.mode === "live" ? "مربوط — تشغيل فعلي" : "مربوط — وضع الاختبار") : "غير مربوط"}
+            </Badge>
           }
         >
-          <ul className="space-y-2">
-            <Check ok={Boolean((process.env.MOYASAR_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_MOYASAR_PUBLISHABLE_KEY || "").trim())}>
-              المفتاح العام <code dir="ltr" className="rounded bg-paper-deep px-1.5 py-0.5 text-xs">MOYASAR_PUBLISHABLE_KEY</code>
-            </Check>
-            <Check ok={Boolean((process.env.MOYASAR_SECRET_KEY || "").trim())}>
-              المفتاح السري <code dir="ltr" className="rounded bg-paper-deep px-1.5 py-0.5 text-xs">MOYASAR_SECRET_KEY</code>
-            </Check>
-            <Check ok={s.moyasarEnabled}>الدفع عبر ميسر {s.moyasarEnabled ? "مفعّل" : "متوقف"} من إعدادات المتجر</Check>
-            {mode === "live" || moyasarProxyConfigured() ? (
-              <Check ok={moyasarProxyConfigured() && !moyasarIpBlocked}>
-                عنوان IP ثابت للاتصال بميسر <code dir="ltr" className="rounded bg-paper-deep px-1.5 py-0.5 text-xs">MOYASAR_PROXY_URL</code>{" "}
-                {moyasarProxyConfigured() ? "مضبوط" : "غير مضبوط"}
-              </Check>
+          <div data-gateway="paylink">
+            {gateways.paylink.saved ? (
+              <p className="mb-4 text-sm">
+                API ID المحفوظ: <code dir="ltr" className="rounded bg-paper-deep px-2 py-1 font-semibold">{gateways.paylink.id}</code>{" "}
+                <span className="text-xs text-ink-mute">— المفتاح السري محفوظ مشفّرًا ولا يُعرض.</span>
+              </p>
+            ) : (
+              <p className="mb-4 text-sm leading-relaxed text-ink-mute">
+                من <span dir="ltr">my.paylink.sa</span> ← الإعدادات ← مفاتيح الربط (API). تحتاج باقة تدعم الربط البرمجي.
+              </p>
+            )}
+            {gateways.paylink.fromEnv ? (
+              <p className="text-xs text-ink-mute">المفاتيح مضبوطة من متغيرات البيئة في الاستضافة وتسبق ما يُدخَل هنا.</p>
+            ) : (
+              <ActionForm action={savePaylinkAction} className="space-y-3" resetOnSuccess>
+                <Field label="API ID">
+                  <Input name="apiId" dir="ltr" autoComplete="off" required placeholder="APP_ID_…" />
+                </Field>
+                <Field label="Secret Key" hint="يُحفظ مشفّرًا ولا يُعرض بعد الحفظ.">
+                  <Input name="secretKey" type="password" dir="ltr" autoComplete="off" required />
+                </Field>
+                <Field label="الوضع" hint="مفاتيح الاختبار لا تعمل في التشغيل الفعلي والعكس.">
+                  <Select name="mode" defaultValue={gateways.paylink.saved ? gateways.paylink.mode : "live"}>
+                    <option value="live">تشغيل فعلي (مفاتيح حسابك)</option>
+                    <option value="test">اختبار (مفاتيح Paylink التجريبية)</option>
+                  </Select>
+                </Field>
+                <SubmitButton variant="dark">{gateways.paylink.saved ? "تحديث المفاتيح" : "حفظ والتحقق"}</SubmitButton>
+              </ActionForm>
+            )}
+            {gateways.paylink.saved && !gateways.paylink.fromEnv ? (
+              <ActionForm action={removeGatewayAction} className="mt-3">
+                <input type="hidden" name="gateway" value="paylink" />
+                <ConfirmButton message="حذف مفاتيح Paylink؟ سيتوقف الدفع عبرها.">حذف المفاتيح</ConfirmButton>
+              </ActionForm>
             ) : null}
-            <Check ok={moyasarWebhook === "verified"}>
-              إشعارات الدفع (Webhook):{" "}
-              {moyasarWebhook === "verified"
-                ? "مربوطة ومفعّلة"
-                : moyasarWebhook === "pending"
-                  ? "مسجّلة وبانتظار التفعيل"
-                  : moyasarWebhook === "missing"
-                    ? "غير مربوطة بعد"
-                    : hasMoyasar
-                      ? "تعذّر قراءة الحالة من ميسر"
-                      : "تحتاج المفاتيح أولًا"}
-            </Check>
-          </ul>
-          {moyasarIpBlocked ? (
-            <p className="mt-4 rounded-xl bg-coral/10 px-3.5 py-2.5 text-sm font-medium leading-7 text-coral">
-              ميسر رفض الاتصال لأن عنوان IP الخادم غير مضاف في «عناوين IP المسموحة» للمفتاح السري. المفاتيح الحيّة تحتاج عنوانًا ثابتًا: اضبط{" "}
-              <code dir="ltr">MOYASAR_PROXY_URL</code> بوسيط ذي عنوان ثابت وأضف عنوانه في لوحة ميسر.
-            </p>
-          ) : null}
-          {outboundIp ? (
-            <p className="mt-3 text-sm">
-              العنوان الذي يخرج منه الاتصال بميسر الآن:{" "}
-              <code dir="ltr" className="rounded bg-paper-deep px-2 py-1 font-semibold">
-                {outboundIp}
-              </code>{" "}
-              <span className="text-xs text-ink-mute">— يجب أن يكون ضمن «عناوين IP المسموحة» في لوحة ميسر (البيئة الفعلية).</span>
-            </p>
-          ) : hasMoyasar && (moyasarIpBlocked || mode === "live") ? (
-            <p className="mt-3 text-sm text-coral">تعذّر معرفة عنوان الخروج — تحقق من صحة رابط الوسيط (اسم المستخدم وكلمة المرور).</p>
-          ) : null}
-          {hasMoyasar && moyasarWebhook !== "verified" ? (
-            <ActionForm action={connectMoyasarWebhookAction} className="mt-4">
-              <SubmitButton variant="dark" size="sm">
-                ربط إشعارات ميسر تلقائيًا
-              </SubmitButton>
-            </ActionForm>
-          ) : null}
-          <p className="mt-3 text-[11px] leading-relaxed text-ink-mute">
-            المفاتيح تُضاف كمتغيرات بيئة في Vercel ثم يُعاد النشر. الدفع يُؤكَّد عند عودة العميل للموقع، والإشعارات احتياط لمن يغلق المتصفح قبل
-            العودة. رابط الإشعارات: <code dir="ltr">{moyasarWebhookUrl}</code>
-          </p>
+            <div className="mt-4 border-t border-line pt-4">
+              <p className="mb-2 text-xs font-semibold text-ink-mute">رابط إشعار الدفع (Webhook) — أضفه في my.paylink.sa ← الإعدادات</p>
+              <CopyField value={`${site}/api/webhooks/paylink`} label="رابط إشعار Paylink" />
+              <p className="mt-2 text-[11px] leading-relaxed text-ink-mute">
+                اختياري لكنه مستحسن: يؤكد الطلب لمن دفع وأغلق المتصفح قبل العودة للمتجر. بدون الإشعار يُؤكَّد الدفع عند عودة العميل.
+              </p>
+            </div>
+          </div>
         </Card>
 
         <Card
-          title="حالة ربط EdfaPay"
-          actions={<Badge tone={env === "production" ? "green" : "amber"}>{env === "production" ? "بيئة الإنتاج" : "بيئة الاختبار (Sandbox)"}</Badge>}
+          title="مفاتيح Telr (تلر)"
+          actions={
+            <Badge tone={gateways.telr.saved ? (gateways.telr.mode === "live" ? "green" : "amber") : "neutral"}>
+              {gateways.telr.saved ? (gateways.telr.mode === "live" ? "مربوط — تشغيل فعلي" : "مربوط — وضع الاختبار") : "غير مربوط"}
+            </Badge>
+          }
         >
-          <ul className="space-y-2">
-            <Check ok={hasKey}>
-              مفتاح الـ API <code dir="ltr" className="rounded bg-paper-deep px-1.5 py-0.5 text-xs">EDFAPAY_API_KEY</code>{" "}
-              {hasKey ? "مضبوط" : "غير مضبوط"}
-            </Check>
-            <Check ok={hasSecret}>
-              سرّ الـ Webhook <code dir="ltr" className="rounded bg-paper-deep px-1.5 py-0.5 text-xs">EDFAPAY_WEBHOOK_SECRET</code>{" "}
-              {hasSecret ? "مضبوط" : "غير مضبوط (يُنصح به بشدة للتحقق من توقيع الإشعارات)"}
-            </Check>
-            <Check ok={s.edfapayEnabled}>الدفع الإلكتروني {s.edfapayEnabled ? "مفعّل" : "متوقف"} من إعدادات المتجر</Check>
-          </ul>
-          <div className="mt-5">
-            <div className="mb-1.5 text-xs font-semibold text-ink-mute">رابط الـ Webhook — ضعه في لوحة EdfaPay ← Configuration ← Webhook</div>
-            <CopyField value={webhookUrl} label="رابط الـ Webhook" />
+          <div data-gateway="telr">
+            {gateways.telr.saved ? (
+              <p className="mb-4 text-sm">
+                Store ID المحفوظ: <code dir="ltr" className="rounded bg-paper-deep px-2 py-1 font-semibold">{gateways.telr.id}</code>{" "}
+                <span className="text-xs text-ink-mute">— مفتاح التوثيق محفوظ مشفّرًا ولا يُعرض.</span>
+              </p>
+            ) : (
+              <p className="mb-4 text-sm leading-relaxed text-ink-mute">
+                من لوحة Telr ← Integrations ← Hosted Payment Page: تجد Store ID و Authentication Key.
+              </p>
+            )}
+            {gateways.telr.fromEnv ? (
+              <p className="text-xs text-ink-mute">المفاتيح مضبوطة من متغيرات البيئة في الاستضافة وتسبق ما يُدخَل هنا.</p>
+            ) : (
+              <ActionForm action={saveTelrAction} className="space-y-3" resetOnSuccess>
+                <Field label="Store ID" hint="أرقام فقط">
+                  <Input name="storeId" dir="ltr" inputMode="numeric" autoComplete="off" required placeholder="12345" />
+                </Field>
+                <Field label="Authentication Key" hint="مفتاح Hosted Payment Page. يُحفظ مشفّرًا ولا يُعرض بعد الحفظ.">
+                  <Input name="authKey" type="password" dir="ltr" autoComplete="off" required />
+                </Field>
+                <Field label="الوضع" hint="في وضع الاختبار لا يُخصم أي مبلغ وتُقبل بطاقات Telr التجريبية فقط.">
+                  <Select name="mode" defaultValue={gateways.telr.saved ? gateways.telr.mode : "live"}>
+                    <option value="live">تشغيل فعلي</option>
+                    <option value="test">اختبار</option>
+                  </Select>
+                </Field>
+                <SubmitButton variant="dark">{gateways.telr.saved ? "تحديث المفاتيح" : "حفظ والتحقق"}</SubmitButton>
+              </ActionForm>
+            )}
+            {gateways.telr.saved && !gateways.telr.fromEnv ? (
+              <ActionForm action={removeGatewayAction} className="mt-3">
+                <input type="hidden" name="gateway" value="telr" />
+                <ConfirmButton message="حذف مفاتيح Telr؟ سيتوقف الدفع عبرها.">حذف المفاتيح</ConfirmButton>
+              </ActionForm>
+            ) : null}
+            <p className="mt-4 border-t border-line pt-4 text-[11px] leading-relaxed text-ink-mute">
+              إشعار العملية يُرسَل رابطه مع كل طلب دفع تلقائيًا (<span dir="ltr">{site}/api/webhooks/telr</span>) — لا تحتاج إعدادًا في لوحة Telr.
+            </p>
           </div>
-          <p className="mt-3 text-[11px] leading-relaxed text-ink-mute">
-            المفاتيح تُضبط كمتغيرات بيئة في Vercel (لا تُحفظ في قاعدة البيانات ولا تُعرض هنا). للتحويل إلى التشغيل الفعلي اضبط{" "}
-            <code dir="ltr">EDFAPAY_ENV=production</code> مع مفتاح الإنتاج ثم أعد النشر.
-          </p>
-          <ul className="mt-4 space-y-2 border-t border-line pt-4">
-            <Check ok={hasBlob}>
-              رفع صور المنتجات (Vercel Blob) <code dir="ltr" className="rounded bg-paper-deep px-1.5 py-0.5 text-xs">BLOB_READ_WRITE_TOKEN</code>{" "}
-              {hasBlob ? "مضبوط" : "غير مضبوط — الرفع يعمل محليًا فقط"}
-            </Check>
-          </ul>
         </Card>
 
         <Card

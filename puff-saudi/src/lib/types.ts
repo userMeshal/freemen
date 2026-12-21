@@ -108,8 +108,8 @@ export type CartQuote = {
   shippingOptions: ShippingOption[];
   shippingMethodId: number | null;
   payment: {
-    /** بوابة الدفع الإلكتروني المتاحة حاليًا (ميسر لها الأولوية إن كانت مضبوطة) */
-    online: "moyasar" | "edfapay" | null;
+    /** البوابة التي يبدأ بها الدفع الإلكتروني الآن، أو null إن لم يكن متاحًا */
+    online: "paylink" | "telr" | null;
     cod: boolean;
     codFee: number;
   };

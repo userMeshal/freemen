@@ -43,7 +43,7 @@ export function evaluateCoupon(
 export type QuoteOptions = {
   couponCode?: string | null;
   shippingMethodId?: number | null;
-  paymentMethod?: "moyasar" | "edfapay" | "cod" | null;
+  paymentMethod?: "paylink" | "telr" | "cod" | null;
 };
 
 export async function quoteCart(

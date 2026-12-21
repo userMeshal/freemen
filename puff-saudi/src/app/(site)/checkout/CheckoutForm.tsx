@@ -70,7 +70,7 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
   const items = useCart((s) => s.items);
   const coupon = useCart((s) => s.coupon);
   const [shippingMethodId, setShippingMethodId] = useState<number | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<"moyasar" | "edfapay" | "cod" | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<"paylink" | "telr" | "cod" | null>(null);
   const { quote, loading, notice, hydrated, empty } = useCartQuote({ shippingMethodId, paymentMethod });
   const [form, setForm] = useState(prefill);
   const [note, setNote] = useState("");
@@ -154,7 +154,7 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
 
   return (
     <form ref={formRef} onSubmit={submit} noValidate className="grid gap-10 lg:grid-cols-[1.35fr_1fr] lg:gap-16">
-      <div>
+      <div className="min-w-0">
         {(error || notice) && (
           <p role="alert" className={`mb-6 rounded-2xl px-4 py-3 text-sm ${error ? "bg-coral/15 text-[#a3200a]" : "bg-lime/60"}`}>
             {error ?? notice}
@@ -322,9 +322,7 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
                       ))}
                     </span>
                     <span className="mt-2 block text-xs text-ink-mute">
-                      {online === "moyasar"
-                        ? "تُدخل بيانات البطاقة في الخطوة التالية عبر صفحة الدفع الآمنة من PUFF."
-                        : "ستنتقل إلى صفحة الدفع الآمنة لإتمام العملية."}
+                      ستنتقل إلى صفحة الدفع الآمنة لإدخال بيانات البطاقة وإتمام العملية.
                     </span>
                   </span>
                 </label>
@@ -358,7 +356,7 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
         initial={{ opacity: 0, y: 30 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.9, ease: EASE, delay: 0.25 }}
-        className="h-fit rounded-tile bg-paper-card p-6 md:p-8 lg:sticky lg:top-[calc(var(--header-h)+1rem)]"
+        className="h-fit min-w-0 rounded-tile bg-paper-card p-6 md:p-8 lg:sticky lg:top-[calc(var(--header-h)+1rem)]"
       >
         <h2 className="t-h3 mb-5">طلبك</h2>
         <ul className="mb-6 max-h-[18rem] space-y-3 overflow-y-auto pe-1" data-lenis-prevent>
@@ -385,7 +383,7 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
         <button
           type="submit"
           disabled={!quote || loading || busy || noPayment || noShipping || !paymentMethod}
-          className="btn btn-ink mt-6 w-full !min-h-[3.8rem] !text-base"
+          className="btn btn-ink mt-6 w-full !min-h-[3.8rem] flex-wrap !whitespace-normal !px-5 !py-3 text-center !text-[0.95rem] !leading-snug sm:!text-base"
         >
           {busy ? (
             <>
@@ -393,13 +391,9 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
             </>
           ) : paymentMethod === "cod" ? (
             "تأكيد الطلب"
-          ) : paymentMethod === "moyasar" ? (
-            <>
-              <Lock size={17} /> متابعة إلى الدفع{quote ? <> — <span className="num">{formatAmount(quote.total)}</span> ر.س</> : null}
-            </>
           ) : (
             <>
-              <Lock size={17} /> ادفع الآن{quote ? <> — <span className="num">{formatAmount(quote.total)}</span> ر.س</> : null}
+              <Lock size={17} /> متابعة إلى الدفع{quote ? <> — <span className="num">{formatAmount(quote.total)}</span> ر.س</> : null}
             </>
           )}
         </button>

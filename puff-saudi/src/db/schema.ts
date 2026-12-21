@@ -164,7 +164,8 @@ export const shippingMethods = pgTable("shipping_methods", {
 
 export type OrderStatus = "pending" | "processing" | "shipped" | "delivered" | "cancelled";
 export type PaymentStatus = "unpaid" | "paid" | "failed" | "refunded";
-export type PaymentMethod = "moyasar" | "edfapay" | "cod";
+/** paylink و telr البوابتان الحاليتان؛ moyasar و edfapay بوابتان سابقتان تبقيان لطلبات قديمة */
+export type PaymentMethod = "paylink" | "telr" | "cod" | "moyasar" | "edfapay";
 
 export const orders = pgTable(
   "orders",
