@@ -560,8 +560,11 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   console.log("\n[5ب] حالات الدفع الإلكتروني");
   const startOnlineOrder = async (phone) => {
     // نفس الزائر يعود لاحقًا من إعلان سناب شات: آخر مصدر غير مباشر هو المعتمد
-    await d.goto(`${BASE}/p/sippy-550-22?utm_source=snapchat&utm_medium=cpc&utm_campaign=snap-video`, { waitUntil: "networkidle" });
-    await d.waitForTimeout(1000);
+    // بعد صفحات البوابة تبقى طلبات التحميل المسبق للروابط «مفتوحة» في نظر المتصفح الآلي مع أن ردودها وصلت،
+    // فلا تتحقق networkidle. ننتظر اكتمال الصفحة وظهور الزر بدلها.
+    await d.goto(`${BASE}/p/sippy-550-22?utm_source=snapchat&utm_medium=cpc&utm_campaign=snap-video`, { waitUntil: "load" });
+    await d.getByRole("button", { name: "اشترِ الآن" }).waitFor({ timeout: 15000 });
+    await d.waitForTimeout(1500);
     await d.getByRole("button", { name: "اشترِ الآن" }).click();
     await d.waitForURL(/\/checkout$/, { timeout: 15000 });
     await d.waitForTimeout(2200);
@@ -623,7 +626,7 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   mw = await orderNow(mw.id);
   check("دفع بمبلغ لا يطابق الطلب لا يُعتمد", mw.payment_status !== "paid", mw.payment_status);
   check("ويُعلَّم في محاولات الدفع للمراجعة", (await sql`select count(*)::int as c from payment_attempts where order_id=${mw.id} and status='mismatch'`)[0].c === 1);
-  await d.goto(`${BASE}/order/${mw.number}?t=${mw.access_token}`, { waitUntil: "networkidle" });
+  await d.goto(`${BASE}/order/${mw.number}?t=${mw.access_token}`, { waitUntil: "load" });
   await d.getByRole("button", { name: /أكمل الدفع الآن/ }).click();
   await d.waitForTimeout(2500);
   check("ولا تُفتح للعميل صفحة دفع ثانية (حتى لا يدفع مرتين)", new URL(d.url()).pathname.startsWith("/order/") && (await d.locator("main").innerText()).includes("لا تدفع مرة أخرى"));
@@ -684,7 +687,7 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   // ─────────────── 6) حساب العميل ───────────────
   console.log("\n[6] حساب العميل");
   const email = `u${Date.now()}@example.com`;
-  await d.goto(`${BASE}/account/register`, { waitUntil: "networkidle" });
+  await d.goto(`${BASE}/account/register`, { waitUntil: "load" });
   await d.fill("#a-name", "سارة التجريبية");
   await d.fill("#a-phone", `053${String(Date.now()).slice(-7)}`);
   await d.fill("#a-email", email);
@@ -694,7 +697,7 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   check("إنشاء حساب عميل والدخول", (await d.locator("body").innerText()).includes("طلباتي"));
   await d.getByRole("button", { name: "تسجيل الخروج" }).click();
   await d.waitForURL(`${BASE}/`, { timeout: 15000 });
-  await d.goto(`${BASE}/account/login`, { waitUntil: "networkidle" });
+  await d.goto(`${BASE}/account/login`, { waitUntil: "load" });
   await d.fill("#a-email", email);
   await d.fill("#a-password", "bad-password");
   await d.getByRole("button", { name: "تسجيل الدخول" }).click();
