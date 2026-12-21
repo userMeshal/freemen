@@ -5,7 +5,7 @@ import { asc, eq } from "drizzle-orm";
 import { ArrowRight, EyeOff } from "lucide-react";
 import { db } from "@/db";
 import { orderEvents, orderItems, orders, paymentAttempts, type OrderStatus } from "@/db/schema";
-import { ORDER_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATUS_LABEL } from "@/lib/orders";
+import { GATEWAY_NAME, ORDER_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATUS_LABEL } from "@/lib/orders";
 import { SOURCE_LABEL, type Attribution } from "@/lib/attribution";
 import { formatSar } from "@/lib/money";
 import { displayPhone } from "@/lib/normalize";
@@ -264,6 +264,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             <DefList
               items={[
                 ["الطريقة", PAYMENT_METHOD_LABEL[order.paymentMethod]],
+                ...(order.paymentMethod === "cod" ? [] : ([["البوابة", GATEWAY_NAME[order.paymentMethod]]] as [string, React.ReactNode][])),
                 ["الحالة", <Badge key="s" tone={PAYMENT_STATUS_TONE[order.paymentStatus]}>{PAYMENT_STATUS_LABEL[order.paymentStatus]}</Badge>],
                 ["تاريخ الدفع", fmtDateTime(order.paidAt)],
                 ...(order.gatewayTransactionId
@@ -281,7 +282,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   message={
                     order.paymentMethod === "cod"
                       ? "تأكيد استلام مبلغ الطلب نقدًا؟"
-                      : "تأكيد الدفع يدويًا؟ افعل ذلك فقط بعد التحقق من العملية في لوحة EdfaPay."
+                      : "تأكيد الدفع يدويًا؟ افعل ذلك فقط بعد التحقق من العملية في لوحة بوابة الدفع."
                   }
                 >
                   {order.paymentMethod === "cod" ? "تسجيل استلام المبلغ" : "تأكيد الدفع يدويًا"}

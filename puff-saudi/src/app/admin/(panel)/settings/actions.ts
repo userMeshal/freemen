@@ -7,8 +7,10 @@ import { db } from "@/db";
 import { admins } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
 import { hashPassword, verifyPassword } from "@/lib/password";
-import { edfapayConfigured, moyasarKeysPresent, saveSettings, siteUrl } from "@/lib/settings";
-import { createWebhook, listWebhooks, resendWebhookVerification } from "@/lib/moyasar";
+import { onlineProviders, saveSettings } from "@/lib/settings";
+import { removeGatewayCredentials, savePaylinkCredentials, saveTelrCredentials } from "@/lib/payments/credentials";
+import { paylinkCheckCredentials, PaylinkError } from "@/lib/payments/paylink";
+import { telrCheckCredentials, TelrError } from "@/lib/payments/telr";
 import { toLatinDigits } from "@/lib/normalize";
 import { PIXEL_ID_RULES, PIXEL_KEYS, type PixelIds } from "@/lib/pixel-ids";
 import { addPushDevice, PushError, removePushDevice, sendPush } from "@/lib/push";
@@ -126,55 +128,76 @@ export async function savePaymentAction(_prev: ActionState, fd: FormData): Promi
   await requireAdmin();
   const codFee = sarToHalalas(str(fd, "codFee")) ?? 0;
   if (Number.isNaN(codFee) || codFee > 100_000) return fail("رسوم الدفع عند الاستلام غير صالحة");
-  const edfapayEnabled = bool(fd, "edfapayEnabled");
-  const moyasarEnabled = bool(fd, "moyasarEnabled");
   const codEnabled = bool(fd, "codEnabled");
-  const applePayDomainFile = String(fd.get("applePayDomainFile") ?? "").trim();
-  if (applePayDomainFile.length > 20_000) return fail("ملف التحقق من Apple Pay أكبر من المتوقع");
-  await saveSettings({
-    edfapayEnabled,
-    moyasarEnabled,
-    moyasarApplePay: bool(fd, "moyasarApplePay"),
-    moyasarStcPay: bool(fd, "moyasarStcPay"),
-    applePayDomainFile,
+  const next = await saveSettings({
+    paylinkEnabled: bool(fd, "paylinkEnabled"),
+    telrEnabled: bool(fd, "telrEnabled"),
+    primaryGateway: str(fd, "primaryGateway") === "telr" ? "telr" : "paylink",
     codEnabled,
     codFee,
   });
   refresh();
-  const online = (moyasarEnabled && moyasarKeysPresent()) || (edfapayEnabled && edfapayConfigured());
-  if (!codEnabled && !online) {
-    return ok("تم الحفظ — تنبيه: لا توجد وسيلة دفع متاحة للعملاء الآن (فعّل الدفع عند الاستلام أو أضف مفاتيح بوابة الدفع).");
+  if (!codEnabled && !onlineProviders(next).length) {
+    return ok("تم الحفظ — تنبيه: لا توجد وسيلة دفع متاحة للعملاء الآن (أضف مفاتيح Paylink أو Telr وفعّلها، أو فعّل الدفع عند الاستلام).");
   }
   return ok("تم حفظ إعدادات الدفع");
 }
 
-/** يسجّل رابط الإشعارات (Webhook) في حساب ميسر تلقائيًا؛ رمز التفعيل يُرسَل للرابط نفسه ويُؤكَّد آليًا */
-export async function connectMoyasarWebhookAction(_prev: ActionState, _fd: FormData): Promise<ActionState> {
+/* ───────── مفاتيح بوابتَي الدفع Paylink و Telr ───────── */
+
+const gatewayMode = (fd: FormData) => (str(fd, "mode") === "live" ? "live" : "test") as "live" | "test";
+
+/** المفاتيح تُجرَّب على البوابة قبل حفظها، فلا يُحفظ مفتاح خاطئ ثم يفشل الدفع أمام العميل */
+export async function savePaylinkAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
   await requireAdmin();
-  if (!moyasarKeysPresent()) return fail("أضف مفاتيح ميسر في متغيرات البيئة أولًا ثم أعد النشر");
-  const url = `${siteUrl()}/api/webhooks/moyasar`;
-  // ميسر يشترط https؛ نستثني localhost للاختبار المحلي فقط
-  if (!url.startsWith("https://") && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url)) {
-    return fail("رابط الموقع يجب أن يبدأ بـ https حتى يقبله ميسر");
-  }
+  const creds = { apiId: str(fd, "apiId"), secretKey: str(fd, "secretKey"), mode: gatewayMode(fd) };
+  if (!/^[A-Za-z0-9_.-]{4,80}$/.test(creds.apiId)) return fail("API ID غير صحيح — انسخه كما هو من my.paylink.sa");
+  if (creds.secretKey.length < 8 || creds.secretKey.length > 200 || /\s/.test(creds.secretKey)) return fail("Secret Key غير صحيح — انسخه كاملًا بلا مسافات");
   try {
-    const existing = (await listWebhooks()).find((w) => w.url === url);
-    if (existing?.verified) {
-      refresh();
-      return ok("الإشعارات مربوطة ومفعّلة مسبقًا");
-    }
-    if (existing) {
-      await resendWebhookVerification(existing.id);
-      refresh();
-      return ok("أُعيد إرسال رمز التفعيل — حدّث الصفحة بعد لحظات للتأكد");
-    }
-    const created = await createWebhook(url);
-    refresh();
-    return ok(created.verified ? "تم ربط إشعارات ميسر وتفعيلها" : "تم تسجيل الإشعارات — يجري تفعيلها تلقائيًا، حدّث الصفحة بعد لحظات");
+    await paylinkCheckCredentials(creds);
   } catch (e) {
-    console.error("[moyasar] connect webhook failed", e);
-    return fail("تعذّر ربط الإشعارات مع ميسر. تأكد من صحة المفتاح السري ثم أعد المحاولة.");
+    console.error("[paylink] credential check failed", e);
+    return fail(
+      e instanceof PaylinkError && e.status === 401
+        ? `Paylink رفض المفاتيح في وضع «${creds.mode === "live" ? "التشغيل الفعلي" : "الاختبار"}». تأكد من API ID و Secret Key ومن اختيار الوضع الصحيح.`
+        : "تعذّر الاتصال بـ Paylink للتحقق من المفاتيح. حاول بعد قليل.",
+    );
   }
+  await savePaylinkCredentials(creds);
+  await saveSettings({ paylinkReady: true });
+  refresh();
+  return ok(`تم حفظ مفاتيح Paylink (${creds.mode === "live" ? "تشغيل فعلي" : "اختبار"}) بعد التحقق منها`);
+}
+
+export async function saveTelrAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  await requireAdmin();
+  const creds = { storeId: toLatinDigits(str(fd, "storeId")), authKey: str(fd, "authKey"), mode: gatewayMode(fd) };
+  if (!/^\d{3,10}$/.test(creds.storeId)) return fail("Store ID أرقام فقط — تجده في لوحة Telr");
+  if (creds.authKey.length < 6 || creds.authKey.length > 200 || /\s/.test(creds.authKey)) return fail("Authentication Key غير صحيح — انسخه كاملًا بلا مسافات");
+  try {
+    await telrCheckCredentials(creds);
+  } catch (e) {
+    console.error("[telr] credential check failed", e);
+    return fail(
+      e instanceof TelrError && /رفض المفاتيح/.test(e.message)
+        ? "Telr رفض المفاتيح. تأكد من Store ID ومن مفتاح «Hosted Payment Page» (Authentication Key)."
+        : "تعذّر الاتصال بـ Telr للتحقق من المفاتيح. حاول بعد قليل.",
+    );
+  }
+  await saveTelrCredentials(creds);
+  await saveSettings({ telrReady: true });
+  refresh();
+  return ok(`تم حفظ مفاتيح Telr (${creds.mode === "live" ? "تشغيل فعلي" : "اختبار"}) بعد التحقق منها`);
+}
+
+export async function removeGatewayAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  await requireAdmin();
+  const gateway = str(fd, "gateway");
+  if (gateway !== "paylink" && gateway !== "telr") return fail("طلب غير صحيح");
+  await removeGatewayCredentials(gateway);
+  await saveSettings(gateway === "paylink" ? { paylinkReady: false } : { telrReady: false });
+  refresh();
+  return ok(`حُذفت مفاتيح ${gateway === "paylink" ? "Paylink" : "Telr"} من المتجر`);
 }
 
 /* ───────── إشعارات الطلبات على الجوال مباشرة (Web Push) ───────── */

@@ -1,6 +1,6 @@
 /**
  * اختبار شامل لدورة المتجر على قاعدة البيانات المحلية.
- * المتطلبات: المتجر يعمل على :3000 مع بوابة EdfaPay الوهمية (انظر tests/mock-edfapay.mjs).
+ * المتطلبات: المتجر يعمل على :3000 مع البوابات الوهمية (tests/mock-paylink.mjs و tests/mock-telr.mjs) — انظر README.
  *   node tests/e2e.cjs
  */
 const { chromium, devices } = require("playwright");
@@ -214,15 +214,45 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   await admin.goto(`${BASE}/admin/settings`);
   const cod = admin.locator('input[name="codEnabled"]');
   if (!(await cod.isChecked())) await cod.check();
-  // نعطّل ميسر مؤقتًا ليُختبر مسار EdfaPay أولًا (ميسر له الأولوية عندما يكون مفعّلًا)
-  const moyToggle = admin.locator('input[name="moyasarEnabled"]');
-  if (await moyToggle.isChecked()) await moyToggle.uncheck();
   await admin.fill('input[name="codFee"]', "10");
   await cod.locator("xpath=ancestor::form").locator('button[type="submit"]').click();
   await admin.waitForTimeout(1800);
   const st = (await sql`select value from settings where key='store'`)[0].value;
   check("حفظ إعدادات الدفع (COD مفعّل برسوم 10 ر.س)", st.codEnabled === true && st.codFee === 1000, JSON.stringify(st));
-  check("تعطيل ميسر من اللوحة", st.moyasarEnabled === false);
+
+  // ─────────────── بوابتا الدفع Paylink و Telr: المفاتيح من اللوحة ───────────────
+  console.log("\n[البوابات] ربط Paylink و Telr من اللوحة");
+  await sql`delete from settings where key = 'gateways'`;
+  await admin.goto(`${BASE}/admin/settings`);
+  check("البوابات: قبل الربط لا يُعرض الدفع الإلكتروني كمتاح", (await admin.locator("section", { hasText: "وسائل الدفع" }).first().innerText()).includes("الدفع الإلكتروني غير متاح"));
+  const plCard = admin.locator('[data-gateway="paylink"]');
+  const fillPaylink = async (secret) => {
+    await plCard.locator('input[name="apiId"]').fill("APP_ID_TEST");
+    await plCard.locator('input[name="secretKey"]').fill(secret);
+    await plCard.locator('select[name="mode"]').selectOption("test");
+    await plCard.getByRole("button", { name: /حفظ والتحقق|تحديث المفاتيح/ }).click();
+  };
+  await fillPaylink("wrong-secret-value");
+  await admin.waitForTimeout(1800);
+  check("البوابات: مفتاح Paylink خاطئ يُرفض ولا يُحفظ", (await plCard.innerText()).includes("Paylink رفض المفاتيح") && !(await sql`select value from settings where key='gateways'`)[0]);
+  await fillPaylink("paylink-test-secret");
+  await plCard.getByText("API ID المحفوظ").waitFor({ timeout: 10000 });
+  const tlCard = admin.locator('[data-gateway="telr"]');
+  await tlCard.locator('input[name="storeId"]').fill("12345");
+  await tlCard.locator('input[name="authKey"]').fill("wrong-key");
+  await tlCard.locator('select[name="mode"]').selectOption("test");
+  await tlCard.getByRole("button", { name: /حفظ والتحقق/ }).click();
+  await admin.waitForTimeout(1800);
+  check("البوابات: مفتاح Telr خاطئ يُرفض", (await tlCard.innerText()).includes("Telr رفض المفاتيح"));
+  await tlCard.locator('input[name="authKey"]').fill("telr-test-key");
+  await tlCard.getByRole("button", { name: /حفظ والتحقق/ }).click();
+  await tlCard.getByText("Store ID المحفوظ").waitFor({ timeout: 10000 });
+  const gwRow = JSON.stringify((await sql`select value from settings where key='gateways'`)[0].value);
+  check("البوابات: المفاتيح السرية محفوظة مشفّرة لا نصًا", !gwRow.includes("paylink-test-secret") && !gwRow.includes("telr-test-key") && gwRow.includes("APP_ID_TEST") && gwRow.includes("v1."), gwRow.slice(0, 160));
+  const settingsHtml = await admin.content();
+  check("البوابات: المفاتيح السرية لا تظهر في الصفحة", !settingsHtml.includes("paylink-test-secret") && !settingsHtml.includes("telr-test-key"));
+  const stGw = (await sql`select value from settings where key='store'`)[0].value;
+  check("البوابات: الحالة «مربوط» والدفع الإلكتروني صار متاحًا عبر Paylink ثم Telr", stGw.paylinkReady === true && stGw.telrReady === true && (await admin.locator("section", { hasText: "وسائل الدفع" }).first().innerText()).includes("Paylink ثم Telr"));
 
   // ─────────────── منصات التتبع (Pixels) من اللوحة ───────────────
   console.log("\n[البكسلات] الإعداد من اللوحة");
@@ -445,8 +475,10 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   await m.reload({ waitUntil: "networkidle" });
   check("رقم التتبع يظهر للعميل في صفحة الطلب", (await m.locator("body").innerText()).includes("SMSA123456789"));
 
-  // ─────────────── 5) سطح المكتب: الدفع الإلكتروني (EdfaPay وهمي) ───────────────
-  console.log("\n[5] سطح المكتب: دفع إلكتروني عبر EdfaPay");
+  // ─────────────── 5) سطح المكتب: الدفع الإلكتروني (Paylink أساسية، Telr بديلة) ───────────────
+  console.log("\n[5] سطح المكتب: دفع إلكتروني عبر Paylink ثم Telr");
+  const PAYLINK_PAGE = /127\.0\.0\.1:4010\/pay\/info\//;
+  const TELR_PAGE = /127\.0\.0\.1:4011\/gateway\/process\.html/;
   const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const d = await desk.newPage();
   watch(d, "desktop");
@@ -476,96 +508,70 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   await d.locator('input[name="payment"]').first().check(); // دفع إلكتروني
   await d.waitForTimeout(1200);
   await d.locator('button[type="submit"]').last().click();
-  await d.waitForURL(/127\.0\.0\.1:4010\/pay\/checkout/, { timeout: 20000 });
-  check("التحويل إلى صفحة الدفع المستضافة", true);
+  await d.waitForURL(PAYLINK_PAGE, { timeout: 20000 });
+  check("التحويل إلى صفحة دفع البوابة الأساسية (Paylink)", true);
   const pending = (await sql`select * from orders order by id desc limit 1`)[0];
-  check("الطلب محفوظ «غير مدفوع» قبل الدفع", pending.payment_status === "unpaid" && pending.payment_method === "edfapay");
+  check("الطلب محفوظ «غير مدفوع» قبل الدفع", pending.payment_status === "unpaid" && pending.payment_method === "paylink");
   check("المصدر: زائر كتب الرابط مباشرة ← «مباشر»", pending.source === "direct" && pending.attribution.paid === false, JSON.stringify([pending.source, pending.attribution]));
+  check("صفحة الدفع تعرض مبلغ الطلب", (await d.locator("body").innerText()).includes("213 SAR"));
   // رفض ثم إعادة محاولة ثم قبول
   await d.click("#decline");
-  await d.waitForURL(/\/checkout\/return/, { timeout: 15000 });
+  await d.waitForURL(/\/checkout\/return\?/, { timeout: 15000 });
   await d.waitForTimeout(2500);
   check("صفحة فشل الدفع تظهر", (await d.locator("body").innerText()).includes("لم تكتمل عملية الدفع"));
   check("حالة الدفع «failed» بعد الرفض", (await sql`select payment_status from orders where id=${pending.id}`)[0].payment_status === "failed");
+  check("العميل لا يرى اسم البوابة في صفحة الفشل", !/paylink|telr/i.test(await d.locator("main").innerText()));
   await d.getByRole("button", { name: /إعادة محاولة الدفع/ }).click();
-  await d.waitForURL(/127\.0\.0\.1:4010\/pay\/checkout/, { timeout: 20000 });
+  await d.waitForURL(TELR_PAGE, { timeout: 20000 });
+  check("إعادة المحاولة تفتح البوابة الأخرى (Telr)", true);
   await d.click("#approve");
   await d.waitForURL(/\/order\/PF\d+/, { timeout: 25000 });
   await d.waitForTimeout(2000);
   const paid = (await sql`select * from orders where id=${pending.id}`)[0];
-  check("الـ webhook أكّد الدفع: الحالة «paid» والطلب «processing»", paid.payment_status === "paid" && paid.status === "processing", JSON.stringify([paid.payment_status, paid.status]));
-  check("معرّف عملية البوابة محفوظ", !!paid.gateway_transaction_id);
+  check("الدفع مؤكَّد عند العودة: «paid» والطلب «processing»", paid.payment_status === "paid" && paid.status === "processing", JSON.stringify([paid.payment_status, paid.status]));
+  check("الطلب يسجّل البوابة التي دُفع بها فعلًا (Telr)", paid.payment_method === "telr" && !!paid.gateway_transaction_id, JSON.stringify([paid.payment_method, paid.gateway_transaction_id]));
   check("الإجمالي 188 + 25 شحن = 213 ر.س", paid.total === 21300, String(paid.total));
+  await admin.goto(`${BASE}/admin/orders/${paid.id}`);
+  const paidAdmin = await admin.locator("main").innerText();
+  check("اللوحة: صفحة الطلب تعرض اسم البوابة ومحاولات الدفع", paidAdmin.includes("Telr") && paidAdmin.includes("paylink") && paidAdmin.includes("telr"));
 
-  // webhook مزوّر (توقيع خاطئ) ومبلغ غير مطابق
-  const forged = await d.request.post(`${BASE}/api/webhooks/edfapay`, {
-    headers: { "content-type": "application/json", "x-edfapay-signature": "deadbeef" },
-    data: { transactionId: "x", orderId: `${codNumber}-1`, amount: 1, status: "Approved", type: "Purchase" },
-  });
-  check("webhook بتوقيع مزوّر يُرفض (401)", forged.status() === 401);
-  check("الطلب COD لم يتأثر بالـ webhook المزوّر", (await sql`select payment_status from orders where number=${codNumber}`)[0].payment_status === "unpaid");
-
-  // ─────────────── 5ب) الدفع عبر ميسر داخل الموقع ───────────────
-  console.log("\n[5ب] دفع إلكتروني عبر ميسر (نموذج داخل الموقع)");
-  // نموذج ميسر يتصل بـ api.moyasar.com دائمًا — نحوّل طلبات المتصفح إلى البوابة الوهمية
-  await desk.route("https://api.moyasar.com/**", async (route) => {
-    const r = await route.fetch({ url: route.request().url().replace("https://api.moyasar.com", "http://127.0.0.1:4011") });
-    await route.fulfill({ response: r });
-  });
-  await admin.goto(`${BASE}/admin/settings`);
-  await admin.locator('input[name="moyasarEnabled"]').check();
-  await admin.locator('input[name="moyasarEnabled"]').locator("xpath=ancestor::form").locator('button[type="submit"]').click();
-  await admin.waitForTimeout(1800);
-  check("تفعيل ميسر من اللوحة", (await sql`select value from settings where key='store'`)[0].value.moyasarEnabled === true);
-  // ربط الإشعارات تلقائيًا (إنشاء webhook + تأكيد رمز التفعيل آليًا)
-  await admin.goto(`${BASE}/admin/settings`);
-  await admin.waitForTimeout(800);
-  const connect = admin.getByRole("button", { name: "ربط إشعارات ميسر تلقائيًا" });
-  if (await connect.count()) {
-    await connect.click();
-    await admin.waitForTimeout(3000);
+  // إشعار مزوّر: يدّعي أن طلبًا لم يُدفع قد دُفع. المتجر يسأل البوابة نفسها فلا يعتمده.
+  for (const [gw, req] of [
+    ["paylink", { data: { amount: 1, transactionNo: "999", merchantOrderNumber: `${codNumber}-1`, orderStatus: "Paid" } }],
+    ["telr", { form: { tran_cartid: `${codNumber}-1`, tran_status: "A", tran_amount: "1.00" } }],
+  ]) {
+    const forged = await d.request.post(`${BASE}/api/webhooks/${gw}`, req);
+    check(`إشعار ${gw} مزوّر لا يعتمد الدفع`, forged.status() === 200 && (await sql`select payment_status from orders where number=${codNumber}`)[0].payment_status === "unpaid");
   }
-  const t0 = Date.now();
-  await admin.goto(`${BASE}/admin/settings`);
-  await admin.waitForTimeout(800);
-  check("صفحة الإعدادات تُحمَّل سريعًا مع قراءة حالة ميسر", Date.now() - t0 < 8000, `${Date.now() - t0}ms`);
-  check("إشعارات ميسر مربوطة ومفعّلة (تأكيد الرمز آليًا)", (await admin.locator("body").innerText()).includes("مربوطة ومفعّلة"));
 
-  const payCard = async (page, number) => {
-    await page.waitForSelector("#mysr-cc-number", { timeout: 20000 });
-    // النموذج يعتمد على أحداث لوحة المفاتيح للتنسيق والتحقق، فنكتب حرفًا حرفًا
-    await page.locator("#mysr-cc-name").pressSequentially("Test User");
-    await page.locator("#mysr-cc-number").pressSequentially(number);
-    await page.locator("#mysr-cc-exp").pressSequentially("1230");
-    await page.locator("#mysr-cc-csc").pressSequentially("123");
-    await page.locator('.mysr-form button[type="submit"]').click();
-  };
-  const startMoyasarOrder = async (phone) => {
+  // ─────────────── 5ب) حالات الدفع: مبلغ مختلف، إغلاق المتصفح، تعليق، تعطل بوابة ───────────────
+  console.log("\n[5ب] حالات الدفع الإلكتروني");
+  const startOnlineOrder = async (phone) => {
     // نفس الزائر يعود لاحقًا من إعلان سناب شات: آخر مصدر غير مباشر هو المعتمد
     await d.goto(`${BASE}/p/sippy-550-22?utm_source=snapchat&utm_medium=cpc&utm_campaign=snap-video`, { waitUntil: "networkidle" });
     await d.waitForTimeout(1000);
     await d.getByRole("button", { name: "اشترِ الآن" }).click();
     await d.waitForURL(/\/checkout$/, { timeout: 15000 });
     await d.waitForTimeout(2200);
-    await fillCheckout(d, { phone, email: "moyasar@example.com" });
+    await fillCheckout(d, { phone, email: "online@example.com" });
     await d.locator('input[name="payment"]').first().check();
     await d.waitForTimeout(1200);
     await d.locator('button[type="submit"]').last().click();
-    await d.waitForURL(/\/checkout\/pay\/PF\d+/, { timeout: 20000 });
-    return d.url().match(/PF\d+/)[0];
+    await d.waitForURL(/127\.0\.0\.1:401[01]\//, { timeout: 20000 });
+    return (await sql`select * from orders order by id desc limit 1`)[0];
   };
+  const orderNow = async (id) => (await sql`select * from orders where id=${id}`)[0];
 
-  const mNum = await startMoyasarOrder("0541110001");
-  check("ميسر: الانتقال لصفحة الدفع داخل الموقع", true);
-  let mo = (await sql`select * from orders where number=${mNum}`)[0];
-  check("ميسر: الطلب محفوظ «غير مدفوع» بطريقة moyasar", mo.payment_method === "moyasar" && mo.payment_status === "unpaid");
+  let mo = await startOnlineOrder("0541110001");
+  const mNum = mo.number;
   check("المصدر: العودة من بوابة الدفع لا تغيّر المصدر، وإعلان سناب يُسجَّل", mo.source === "snapchat" && mo.attribution.paid === true && mo.attribution.via === "utm" && mo.attribution.campaign === "snap-video", JSON.stringify([mo.source, mo.attribution]));
-  // بطاقة مرفوضة
-  await payCard(d, "4000000000000002");
-  await d.waitForURL(/\/checkout\/return/, { timeout: 25000 });
-  await d.waitForTimeout(2000);
-  check("ميسر: بطاقة مرفوضة تعرض صفحة فشل الدفع", (await d.locator("body").innerText()).includes("لم تكتمل عملية الدفع"));
-  check("ميسر: حالة الدفع «failed»", (await sql`select payment_status from orders where id=${mo.id}`)[0].payment_status === "failed");
+  // العميل دفع عند البوابة مبلغًا غير مبلغ الطلب: لا يُعتمد
+  await d.click("#approve-wrong");
+  await d.waitForURL(/\/checkout\/return\?/, { timeout: 15000 });
+  await d.waitForTimeout(1500);
+  mo = await orderNow(mo.id);
+  check("دفع بمبلغ لا يطابق الطلب لا يُعتمد", mo.payment_status !== "paid", mo.payment_status);
+  check("ويُعلَّم في محاولات الدفع للمراجعة", (await sql`select count(*)::int as c from payment_attempts where order_id=${mo.id} and status='mismatch'`)[0].c === 1);
   check("إشعارات الجوال: لا إشعار لطلب لم يُدفع", !(await pushMessages()).some((x) => x.data.title.includes(mNum)));
   check("تيليجرام: لا إشعار لطلب لم يُدفع", !(await tgMessages()).some((x) => x.text.includes(mNum)));
   // اللوحة: الطلب غير المدفوع لا يظهر في «الطلبات» بل في «سلات متروكة»
@@ -577,15 +583,14 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   check("اللوحة: رابط واتساب للعميل في السلة المتروكة", (await abandonedRow.locator('a[href="https://wa.me/966541110001"]').count()) === 1);
   await admin.goto(`${BASE}/admin/orders?view=all`);
   check("اللوحة: تبويب «الكل» يعرض الطلب أيضًا", (await admin.locator("table").innerText()).includes(mNum));
-  // إعادة المحاولة ببطاقة مقبولة
+  // إعادة المحاولة: دفع صحيح
   await d.getByRole("button", { name: /إعادة محاولة الدفع/ }).click();
-  await d.waitForURL(/\/checkout\/pay\/PF\d+/, { timeout: 20000 });
-  await payCard(d, "4111111111111111");
+  await d.waitForURL(/127\.0\.0\.1:401[01]\//, { timeout: 20000 });
+  await d.click("#approve");
   await d.waitForURL(/\/order\/PF\d+/, { timeout: 30000 });
   await d.waitForTimeout(1500);
-  mo = (await sql`select * from orders where id=${mo.id}`)[0];
-  check("ميسر: الدفع مؤكَّد عند العودة — «paid» و«processing»", mo.payment_status === "paid" && mo.status === "processing", JSON.stringify([mo.payment_status, mo.status]));
-  check("ميسر: رقم العملية محفوظ", /^[0-9a-f-]{36}$/.test(mo.gateway_transaction_id || ""));
+  mo = await orderNow(mo.id);
+  check("الدفع الصحيح بعدها يُعتمد — «paid» و«processing»", mo.payment_status === "paid" && mo.status === "processing", JSON.stringify([mo.payment_status, mo.status]));
   const paidPush = await pushWaitFor(mNum);
   check("إشعارات الجوال: إشعار عند اكتمال الدفع الإلكتروني", !!paidPush && paidPush.data.title.includes("199") && paidPush.data.body.includes("مدفوع إلكترونيًا"), paidPush && JSON.stringify(paidPush.data));
   const paidMsg = await tgWaitFor(mNum);
@@ -597,29 +602,60 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   check("اللوحة: بعد الدفع ينتقل الطلب إلى قائمة الطلبات", (await admin.locator("table").innerText()).includes(mNum));
   await admin.goto(`${BASE}/admin/orders?view=abandoned`);
   check("اللوحة: ويخرج من «سلات متروكة»", (await admin.locator("tr", { hasText: mNum }).count()) === 0);
-  check("ميسر: الإجمالي 174 + 25 = 199 ر.س", mo.total === 19900, String(mo.total));
+  check("الإجمالي 174 + 25 = 199 ر.س", mo.total === 19900, String(mo.total));
 
-  // طلب ثانٍ: محاولة اعتماده بعملية تخص طلبًا آخر يجب أن تفشل
-  const mNum2 = await startMoyasarOrder("0541110002");
-  const mo2 = (await sql`select * from orders where number=${mNum2}`)[0];
-  await d.request.get(`${BASE}/checkout/return?o=${mNum2}&t=${mo2.access_token}&id=${mo.gateway_transaction_id}`);
-  check("ميسر: عملية طلب آخر لا تعتمد هذا الطلب", (await sql`select payment_status from orders where id=${mo2.id}`)[0].payment_status === "unpaid");
-  // العميل يدفع ثم يغلق المتصفح قبل العودة: الـ webhook وحده يؤكد الطلب
-  await d.route("http://127.0.0.1:4011/3ds*", (route) => route.continue({ url: route.request().url() + "&abandon=1" }));
-  await d.goto(`${BASE}/checkout/pay/${mNum2}?t=${mo2.access_token}`, { waitUntil: "networkidle" });
-  await payCard(d, "4111111111111111");
-  let hooked;
-  for (let i = 0; i < 15; i++) {
+  // العميل يدفع ثم يغلق المتصفح قبل العودة: إشعار البوابة وحده يؤكد الطلب
+  let mo2 = await startOnlineOrder("0541110002");
+  await d.click("#approve-noreturn");
+  await d.locator("#done").waitFor({ timeout: 10000 });
+  for (let i = 0; i < 15 && mo2.payment_status !== "paid"; i++) {
     await d.waitForTimeout(700);
-    hooked = (await sql`select payment_status, status from orders where id=${mo2.id}`)[0];
-    if (hooked.payment_status === "paid") break;
+    mo2 = await orderNow(mo2.id);
   }
-  check("ميسر: الـ webhook يؤكد الدفع دون عودة العميل", hooked.payment_status === "paid" && hooked.status === "processing", JSON.stringify(hooked));
-  await d.unroute("http://127.0.0.1:4011/3ds*");
-  const forgedM = await d.request.post(`${BASE}/api/webhooks/moyasar`, {
-    data: { type: "payment_paid", secret_token: "wrong", data: { id: mo.gateway_transaction_id, description: `PUFF SAUDI ${codNumber}` } },
-  });
-  check("ميسر: webhook بسرّ خاطئ يُرفض (401)", forgedM.status() === 401);
+  check("Paylink: الإشعار يؤكد الدفع دون عودة العميل", mo2.payment_status === "paid" && mo2.status === "processing" && mo2.payment_method === "paylink", JSON.stringify([mo2.payment_status, mo2.status, mo2.payment_method]));
+
+  // تعطل البوابة الأساسية: الطلب يذهب للبديلة تلقائيًا بلا خطأ أمام العميل
+  await fetch("http://127.0.0.1:4010/__down?on=1");
+  let mo3 = await startOnlineOrder("0541110003");
+  check("تعطل Paylink: العميل يُحوَّل إلى Telr تلقائيًا", TELR_PAGE.test(d.url()) && mo3.payment_method === "telr", d.url().slice(0, 60));
+  check("والمحاولة الفاشلة مسجّلة للتاجر", (await sql`select count(*)::int as c from payment_attempts where order_id=${mo3.id} and provider='paylink' and status='error'`)[0].c === 1);
+  await fetch("http://127.0.0.1:4010/__down?on=0");
+  // Telr: مفوَّض لكنه معلّق للمراجعة (لم يُخصم) ← لا يُعتمد كمدفوع
+  await d.click("#hold");
+  await d.waitForURL(/\/checkout\/return\?/, { timeout: 15000 });
+  await d.waitForTimeout(1500);
+  mo3 = await orderNow(mo3.id);
+  check("Telr: عملية معلّقة للمراجعة لا تُعتمد كمدفوعة", mo3.payment_status === "unpaid", mo3.payment_status);
+  check("ويرى العميل أنه بانتظار التأكيد لا أنها فشلت", (await d.locator("main").innerText()).includes("نتأكد من عملية الدفع"));
+  // Telr: دفع ثم إغلاق المتصفح — الإشعار (نموذج form) يؤكد
+  let mo4 = await startOnlineOrder("0541110004");
+  check("البوابة الأساسية عادت بعد زوال العطل", PAYLINK_PAGE.test(d.url()));
+  await d.click("#cancel");
+  await d.waitForURL(/\/checkout\/return\?/, { timeout: 15000 });
+  await d.waitForTimeout(1500);
+  check("إلغاء العميل في صفحة الدفع يعرض «لم تكتمل»", (await d.locator("main").innerText()).includes("لم تكتمل عملية الدفع"));
+  await d.getByRole("button", { name: /إعادة محاولة الدفع/ }).click();
+  await d.waitForURL(TELR_PAGE, { timeout: 20000 });
+  await d.click("#approve-noreturn");
+  await d.locator("#done").waitFor({ timeout: 10000 });
+  mo4 = await orderNow(mo4.id);
+  check("Telr: قبل الإشعار الطلب ما زال غير مدفوع", mo4.payment_status !== "paid");
+  const telrAttempt = (await sql`select raw from payment_attempts where order_id=${mo4.id} and provider='telr' order by id desc limit 1`)[0].raw.attemptRef;
+  await d.request.post(`${BASE}/api/webhooks/telr`, { form: { tran_cartid: telrAttempt, tran_status: "A", tran_store: "12345" } });
+  mo4 = await orderNow(mo4.id);
+  check("Telr: الإشعار يؤكد الدفع دون عودة العميل", mo4.payment_status === "paid" && mo4.payment_method === "telr", JSON.stringify([mo4.payment_status, mo4.payment_method]));
+
+  // تغيير البوابة الأساسية من اللوحة
+  await admin.goto(`${BASE}/admin/settings`);
+  const payForm = admin.locator("form", { has: admin.locator('select[name="primaryGateway"]') });
+  await payForm.locator('select[name="primaryGateway"]').selectOption("telr");
+  await payForm.locator('button[type="submit"]').click();
+  await admin.waitForTimeout(1800);
+  const mo5 = await startOnlineOrder("0541110005");
+  check("البوابة الأساسية من اللوحة: الطلب يبدأ بـ Telr", TELR_PAGE.test(d.url()) && mo5.payment_method === "telr");
+  await payForm.locator('select[name="primaryGateway"]').selectOption("paylink");
+  await payForm.locator('button[type="submit"]').click();
+  await admin.waitForTimeout(1800);
 
   // ─────────────── 6) حساب العميل ───────────────
   console.log("\n[6] حساب العميل");

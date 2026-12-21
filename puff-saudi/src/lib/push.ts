@@ -109,7 +109,7 @@ export async function sendPush(payload: PushPayload): Promise<number> {
       try {
         const req = webpush.generateRequestDetails({ endpoint: d.endpoint, keys: d.keys }, body, { vapidDetails, TTL: 60 * 60 * 24, urgency: "high" });
         // web-push يضع Content-Length وTTL كأرقام. نحذف Content-Length (fetch يحسبه بنفسه) ونحوّل الباقي لنصوص:
-        // على الخادم يمر fetch عبر موزّع مكتبة undici (تُحمَّل لوسيط ميسر) وهذا يرفض الطلب بـ «invalid content-length header».
+        // بعض بيئات التشغيل ترفض Content-Length الرقمي بـ «invalid content-length header» فيفشل الإرسال كله.
         const headers: Record<string, string> = {};
         for (const [name, value] of Object.entries(req.headers)) {
           if (name.toLowerCase() !== "content-length") headers[name] = String(value);

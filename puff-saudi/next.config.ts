@@ -56,17 +56,17 @@ const securityHeaders = [
     // أي منصة لا يُضبط معرّفها في لوحة التحكم لا يُحمَّل لها شيء.
     value: [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' https://applepay.cdn-apple.com " +
+      "script-src 'self' 'unsafe-inline' " +
         PIXEL_SCRIPTS +
         (process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""),
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https://*.public.blob.vercel-storage.com " + PIXEL_BEACONS,
       "font-src 'self' data:",
-      "connect-src 'self' https://api.moyasar.com " + PIXEL_BEACONS,
+      "connect-src 'self' " + PIXEL_BEACONS,
       "frame-src https://www.facebook.com https://*.snapchat.com https://*.doubleclick.net https://www.googletagmanager.com https://*.pinterest.com",
       "frame-ancestors 'none'",
       "base-uri 'self'",
-      "form-action 'self' https://*.edfapay.com https://api.moyasar.com",
+      "form-action 'self'",
       "object-src 'none'",
     ].join("; "),
   },

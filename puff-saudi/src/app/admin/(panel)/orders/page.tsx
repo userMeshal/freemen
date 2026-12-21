@@ -3,7 +3,7 @@ import { BellRing } from "lucide-react";
 import { and, desc, eq, ilike, isNull, or, sql as dsql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, type OrderStatus, type PaymentStatus } from "@/db/schema";
-import { cancelStaleUnpaidOrders, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL } from "@/lib/orders";
+import { cancelStaleUnpaidOrders, GATEWAY_NAME, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL } from "@/lib/orders";
 import { SOURCE_KEYS, SOURCE_LABEL, sourceText, type SourceKey } from "@/lib/attribution";
 import { formatSar } from "@/lib/money";
 import { displayPhone, toLatinDigits } from "@/lib/normalize";
@@ -206,7 +206,7 @@ export default async function AdminOrdersPage({
                   <Td>
                     <Badge tone={PAYMENT_STATUS_TONE[o.paymentStatus]}>{PAYMENT_STATUS_LABEL[o.paymentStatus]}</Badge>
                   </Td>
-                  <Td className="whitespace-nowrap text-ink-mute">{o.paymentMethod === "cod" ? "عند الاستلام" : "إلكتروني"}</Td>
+                  <Td className="whitespace-nowrap text-ink-mute">{GATEWAY_NAME[o.paymentMethod]}</Td>
                   <Td className="whitespace-nowrap">
                     {o.attribution ? (
                       <Badge tone={o.attribution.paid ? "lime" : o.attribution.platform === "direct" ? "neutral" : "blue"}>{sourceText(o.attribution, true)}</Badge>

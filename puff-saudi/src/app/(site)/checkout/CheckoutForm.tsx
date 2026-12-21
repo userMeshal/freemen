@@ -70,7 +70,7 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
   const items = useCart((s) => s.items);
   const coupon = useCart((s) => s.coupon);
   const [shippingMethodId, setShippingMethodId] = useState<number | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<"moyasar" | "edfapay" | "cod" | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<"paylink" | "telr" | "cod" | null>(null);
   const { quote, loading, notice, hydrated, empty } = useCartQuote({ shippingMethodId, paymentMethod });
   const [form, setForm] = useState(prefill);
   const [note, setNote] = useState("");
@@ -322,9 +322,7 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
                       ))}
                     </span>
                     <span className="mt-2 block text-xs text-ink-mute">
-                      {online === "moyasar"
-                        ? "تُدخل بيانات البطاقة في الخطوة التالية عبر صفحة الدفع الآمنة من PUFF."
-                        : "ستنتقل إلى صفحة الدفع الآمنة لإتمام العملية."}
+                      ستنتقل إلى صفحة الدفع الآمنة لإدخال بيانات البطاقة وإتمام العملية.
                     </span>
                   </span>
                 </label>
@@ -393,13 +391,9 @@ export function CheckoutForm({ prefill }: { prefill: Prefill }) {
             </>
           ) : paymentMethod === "cod" ? (
             "تأكيد الطلب"
-          ) : paymentMethod === "moyasar" ? (
-            <>
-              <Lock size={17} /> متابعة إلى الدفع{quote ? <> — <span className="num">{formatAmount(quote.total)}</span> ر.س</> : null}
-            </>
           ) : (
             <>
-              <Lock size={17} /> ادفع الآن{quote ? <> — <span className="num">{formatAmount(quote.total)}</span> ر.س</> : null}
+              <Lock size={17} /> متابعة إلى الدفع{quote ? <> — <span className="num">{formatAmount(quote.total)}</span> ر.س</> : null}
             </>
           )}
         </button>

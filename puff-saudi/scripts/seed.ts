@@ -91,7 +91,6 @@ async function main() {
         crNumber: catalog.store.crNumber,
         vatNumber: catalog.store.vatNumber,
         vatRate: 15,
-        edfapayEnabled: true,
         codEnabled: false,
         codFee: 0,
       },

@@ -1,7 +1,7 @@
 import "server-only";
 import { revalidateTag } from "next/cache";
 import { queueOrderNotification } from "@/lib/notify";
-import { and, eq, inArray, lt, sql as dsql } from "drizzle-orm";
+import { and, eq, inArray, lt, ne, sql as dsql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   coupons,
@@ -35,10 +35,23 @@ export const PAYMENT_STATUS_LABEL = {
   refunded: "مُسترد",
 } as const;
 
+const ONLINE = "دفع إلكتروني (مدى / بطاقة / Apple Pay)";
+/** ما يراه العميل: لا يُذكر اسم البوابة. (moyasar و edfapay بوابتان سابقتان باقيتان لطلبات قديمة) */
 export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
-  moyasar: "دفع إلكتروني (مدى / بطاقة / Apple Pay)",
-  edfapay: "دفع إلكتروني (مدى / بطاقة / Apple Pay)",
+  paylink: ONLINE,
+  telr: ONLINE,
+  moyasar: ONLINE,
+  edfapay: ONLINE,
   cod: "الدفع عند الاستلام",
+};
+
+/** ما يراه التاجر في لوحة التحكم: اسم البوابة التي دُفع بها */
+export const GATEWAY_NAME: Record<PaymentMethod, string> = {
+  paylink: "Paylink",
+  telr: "Telr",
+  moyasar: "ميسر (سابقًا)",
+  edfapay: "EdfaPay (سابقًا)",
+  cod: "عند الاستلام",
 };
 
 export class CheckoutError extends Error {
@@ -56,7 +69,8 @@ export type CreateOrderInput = {
   expectedTotal: number;
   couponCode?: string | null;
   shippingMethodId: number;
-  paymentMethod: PaymentMethod;
+  /** البوابة التي يبدأ بها الدفع، أو الدفع عند الاستلام */
+  paymentMethod: "paylink" | "telr" | "cod";
   customer: { name: string; phone: string; email: string | null };
   address: Address;
   note?: string | null;
@@ -253,7 +267,7 @@ export async function cancelStaleUnpaidOrders() {
     .from(orders)
     .where(
       and(
-        inArray(orders.paymentMethod, ["edfapay", "moyasar"]),
+        ne(orders.paymentMethod, "cod"),
         inArray(orders.paymentStatus, ["unpaid", "failed"]),
         eq(orders.status, "pending"),
         lt(orders.createdAt, cutoff),
@@ -265,7 +279,7 @@ export async function cancelStaleUnpaidOrders() {
 }
 
 /** تأكيد الدفع — آمن للتكرار (webhook قد يصل أكثر من مرة) */
-export async function markOrderPaid(orderId: number, transactionId: string | null, raw: unknown, provider = "edfapay") {
+export async function markOrderPaid(orderId: number, transactionId: string | null, raw: unknown, provider: string) {
   const res = await db
     .update(orders)
     .set({
@@ -291,33 +305,20 @@ export async function markOrderPaid(orderId: number, transactionId: string | nul
   return true;
 }
 
-export async function markPaymentFailed(
-  orderId: number,
-  transactionId: string | null,
-  reason: string | null,
-  raw: unknown,
-  provider = "edfapay",
-) {
+/** يضع الطلب في حالة «فشل الدفع» مرة واحدة (من «غير مدفوع» فقط) ويسجّل السبب في سجل الطلب */
+export async function noteOrderPaymentFailed(orderId: number, reason: string | null) {
   const res = await db
     .update(orders)
     .set({ paymentStatus: "failed", updatedAt: new Date() })
     .where(and(eq(orders.id, orderId), eq(orders.paymentStatus, "unpaid")))
-    .returning({ id: orders.id, total: orders.total });
-  await db.insert(paymentAttempts).values({
+    .returning({ id: orders.id });
+  if (!res.length) return false;
+  await db.insert(orderEvents).values({
     orderId,
-    provider,
-    providerRef: transactionId,
-    status: "declined",
-    amount: res[0]?.total ?? 0,
-    raw: raw as object,
+    type: "payment_failed",
+    note: reason ? `لم تكتمل عملية الدفع: ${reason}` : "لم تكتمل عملية الدفع",
   });
-  if (res.length) {
-    await db.insert(orderEvents).values({
-      orderId,
-      type: "payment_failed",
-      note: reason ? `لم تكتمل عملية الدفع: ${reason}` : "لم تكتمل عملية الدفع",
-    });
-  }
+  return true;
 }
 
 export async function getOrderByNumber(number: string) {

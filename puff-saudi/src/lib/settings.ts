@@ -35,13 +35,14 @@ export type StoreSettings = {
   xPurchaseEventId: string;
   /** Pinterest Tag ID */
   pinterestTagId: string;
-  edfapayEnabled: boolean;
-  moyasarEnabled: boolean;
-  /** Apple Pay عبر ميسر — يتطلب تسجيل الدومين في لوحة ميسر */
-  moyasarApplePay: boolean;
-  moyasarStcPay: boolean;
-  /** محتوى ملف التحقق من دومين Apple Pay (يُنزَّل من لوحة ميسر) */
-  applePayDomainFile: string;
+  /** بوابتا الدفع الإلكتروني. المفاتيح نفسها تُحفظ مشفّرة خارج هذه الإعدادات (lib/payments/credentials.ts) */
+  paylinkEnabled: boolean;
+  telrEnabled: boolean;
+  /** البوابة التي يبدأ بها الدفع؛ الأخرى بديل تلقائي إن تعذّرت الأولى أو عند إعادة المحاولة */
+  primaryGateway: "paylink" | "telr";
+  /** هل مفاتيح البوابة محفوظة وصالحة — يضبطها الخادم عند حفظ المفاتيح أو حذفها */
+  paylinkReady: boolean;
+  telrReady: boolean;
   codEnabled: boolean;
   /** رسوم الدفع عند الاستلام بالهللة */
   codFee: number;
@@ -71,11 +72,11 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   xPixelId: "",
   xPurchaseEventId: "",
   pinterestTagId: "",
-  edfapayEnabled: true,
-  moyasarEnabled: true,
-  moyasarApplePay: false,
-  moyasarStcPay: false,
-  applePayDomainFile: "",
+  paylinkEnabled: true,
+  telrEnabled: true,
+  primaryGateway: "paylink",
+  paylinkReady: false,
+  telrReady: false,
   codEnabled: false,
   codFee: 0,
 };
@@ -109,23 +110,15 @@ export async function saveSettings(patch: Partial<StoreSettings>) {
   return next;
 }
 
-export function moyasarKeysPresent(): boolean {
-  return Boolean(
-    (process.env.MOYASAR_SECRET_KEY || "").trim() &&
-      (process.env.MOYASAR_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_MOYASAR_PUBLISHABLE_KEY || "").trim(),
-  );
+/** بوابات الدفع الإلكتروني الفعّالة بالترتيب: الأساسية أولًا ثم البديلة. فارغة = لا دفع إلكتروني */
+export function onlineProviders(s: Pick<StoreSettings, "paylinkEnabled" | "telrEnabled" | "paylinkReady" | "telrReady" | "primaryGateway">): ("paylink" | "telr")[] {
+  const on = { paylink: s.paylinkEnabled && s.paylinkReady, telr: s.telrEnabled && s.telrReady };
+  const order: ("paylink" | "telr")[] = s.primaryGateway === "telr" ? ["telr", "paylink"] : ["paylink", "telr"];
+  return order.filter((g) => on[g]);
 }
 
-/** بوابة الدفع الإلكتروني الفعّالة: ميسر أولًا إن كانت مفاتيحها مضبوطة ومفعّلة، ثم EdfaPay */
-export function onlineProvider(s: Pick<StoreSettings, "moyasarEnabled" | "edfapayEnabled">): "moyasar" | "edfapay" | null {
-  if (s.moyasarEnabled && moyasarKeysPresent()) return "moyasar";
-  if (s.edfapayEnabled && edfapayConfigured()) return "edfapay";
-  return null;
-}
-
-export function edfapayConfigured(): boolean {
-  return Boolean(process.env.EDFAPAY_API_KEY);
-}
+/** البوابة التي يبدأ بها الدفع، أو null إن لم يكن الدفع الإلكتروني متاحًا */
+export const onlineProvider = (s: Parameters<typeof onlineProviders>[0]) => onlineProviders(s)[0] ?? null;
 
 export function siteUrl(): string {
   const explicit = process.env.NEXT_PUBLIC_SITE_URL;
