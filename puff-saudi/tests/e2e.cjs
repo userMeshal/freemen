@@ -256,6 +256,18 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   await tlCard.locator('input[name="authKey"]').fill("telr-test-key");
   await tlCard.getByRole("button", { name: /حفظ والتحقق/ }).click();
   await tlCard.getByText("Store ID المحفوظ").waitFor({ timeout: 10000 });
+  // تجربة فتح صفحة دفع من اللوحة: تنجح مع بوابة تعمل، وتعرض نص رفض البوابة إن رفضت
+  await plCard.getByRole("button", { name: "تجربة فتح صفحة دفع" }).click();
+  await plCard.getByText("نجحت التجربة").waitFor({ timeout: 10000 });
+  check("البوابات: «تجربة فتح صفحة دفع» تنجح مع Paylink", true);
+  await fetch("http://127.0.0.1:4010/__down?on=1");
+  await plCard.getByRole("button", { name: "تجربة فتح صفحة دفع" }).click();
+  await plCard.getByText("رفضت إنشاء صفحة الدفع").waitFor({ timeout: 10000 });
+  check("البوابات: وعند الرفض يظهر ردّ البوابة بنصه ورمز الحالة", /Paylink HTTP 500: Service unavailable/.test(await plCard.innerText()), (await plCard.innerText()).replace(/\s+/g, " ").slice(-160));
+  await fetch("http://127.0.0.1:4010/__down?on=0");
+  await tlCard.getByRole("button", { name: "تجربة فتح صفحة دفع" }).click();
+  await tlCard.getByText("نجحت التجربة").waitFor({ timeout: 10000 });
+  check("البوابات: «تجربة فتح صفحة دفع» تنجح مع Telr", true);
   const gwRow = JSON.stringify((await sql`select value from settings where key='gateways'`)[0].value);
   check("البوابات: المفاتيح السرية محفوظة مشفّرة لا نصًا", !gwRow.includes("paylink-test-secret") && !gwRow.includes("telr-test-key") && gwRow.includes("APP_ID_TEST") && gwRow.includes("v1."), gwRow.slice(0, 160));
   const settingsHtml = await admin.content();
@@ -645,6 +657,8 @@ async function fillCheckout(page, { phone = "0551234567", email = "buyer@example
   await fetch("http://127.0.0.1:4010/__down?on=1");
   let mo3 = await startOnlineOrder("0541110003");
   check("تعطل Paylink: العميل يُحوَّل إلى Telr تلقائيًا", TELR_PAGE.test(d.url()) && mo3.payment_method === "telr", d.url().slice(0, 60));
+  await admin.goto(`${BASE}/admin/orders/${mo3.id}`);
+  check("وسبب فشلها يظهر للتاجر في صفحة الطلب بنص البوابة", (await admin.locator("section", { hasText: "محاولات الدفع" }).first().innerText()).includes("Paylink HTTP 500: Service unavailable"));
   check("والمحاولة الفاشلة مسجّلة للتاجر", (await sql`select count(*)::int as c from payment_attempts where order_id=${mo3.id} and provider='paylink' and status='error'`)[0].c === 1);
   await fetch("http://127.0.0.1:4010/__down?on=0");
   // Telr: مفوَّض لكنه معلّق للمراجعة (لم يُخصم) ← لا يُعتمد كمدفوع

@@ -42,7 +42,11 @@ async function call<T>(url: string, init: { method: string; token?: string; body
     throw new PaylinkError(`تعذّر الاتصال بـ Paylink: ${e instanceof Error ? e.message : "network"}`);
   }
   const json = (await res.json().catch(() => null)) as (T & { detail?: string; title?: string }) | null;
-  if (!res.ok || !json) throw new PaylinkError(json?.detail || json?.title || `Paylink HTTP ${res.status}`, res.status);
+  if (!res.ok || !json) {
+    // نص Paylink نفسه مع رمز الحالة: هو ما يحتاجه التاجر ودعم Paylink لمعرفة السبب
+    const said = [json?.title, json?.detail].filter((v, i, list) => v && list.indexOf(v) === i).join(" — ");
+    throw new PaylinkError(`Paylink HTTP ${res.status}${said ? `: ${said}` : ""}`, res.status);
+  }
   return json;
 }
 
@@ -114,7 +118,10 @@ export async function paylinkInitiate(c: PaylinkCredentials, order: GatewayOrder
     }),
   );
   const ref = invoice.transactionNo ? String(invoice.transactionNo) : "";
-  if (!ref || !invoice.url) throw new PaylinkError("Paylink لم يرجع رابط صفحة الدفع");
+  if (!ref || !invoice.url) {
+    const errors = Array.isArray(invoice.paymentErrors) ? JSON.stringify(invoice.paymentErrors).slice(0, 160) : String(invoice.paymentErrors ?? "");
+    throw new PaylinkError(`Paylink لم يرجع رابط صفحة الدفع (success=${String(invoice.success)}, orderStatus=${invoice.orderStatus ?? "-"}${errors ? `, ${errors}` : ""})`);
+  }
   return { ref, url: invoice.url, raw: { transactionNo: ref, orderStatus: invoice.orderStatus ?? null, url: invoice.url } };
 }
 

@@ -24,6 +24,7 @@ import {
   saveStoreInfoAction,
   saveTelegramTokenAction,
   saveTelrAction,
+  testGatewayAction,
   testTelegramAction,
 } from "./actions";
 
@@ -228,6 +229,17 @@ export default async function AdminSettingsPage() {
                 <SubmitButton variant="dark">{gateways.paylink.saved ? "تحديث المفاتيح" : "حفظ والتحقق"}</SubmitButton>
               </ActionForm>
             )}
+            {gateways.paylink.saved ? (
+              <ActionForm action={testGatewayAction} className="mt-4 rounded-xl bg-paper-card p-4">
+                <input type="hidden" name="gateway" value="paylink" />
+                <p className="mb-2 text-xs leading-relaxed text-ink-mute">
+                  تأكد أن Paylink تفتح صفحة دفع فعلًا قبل أن يجرّب العملاء: تُنشأ صفحة تجريبية بـ 5 ر.س ولا يُدفع شيء. إن رفضت يظهر ردّها هنا.
+                </p>
+                <SubmitButton variant="outline" size="sm">
+                  تجربة فتح صفحة دفع
+                </SubmitButton>
+              </ActionForm>
+            ) : null}
             {gateways.paylink.saved && !gateways.paylink.fromEnv ? (
               <ActionForm action={removeGatewayAction} className="mt-3">
                 <input type="hidden" name="gateway" value="paylink" />
@@ -282,6 +294,17 @@ export default async function AdminSettingsPage() {
                 <SubmitButton variant="dark">{gateways.telr.saved ? "تحديث المفاتيح" : "حفظ والتحقق"}</SubmitButton>
               </ActionForm>
             )}
+            {gateways.telr.saved ? (
+              <ActionForm action={testGatewayAction} className="mt-4 rounded-xl bg-paper-card p-4">
+                <input type="hidden" name="gateway" value="telr" />
+                <p className="mb-2 text-xs leading-relaxed text-ink-mute">
+                  تأكد أن Telr تفتح صفحة دفع فعلًا قبل أن يجرّب العملاء: تُنشأ صفحة تجريبية بـ 5 ر.س ولا يُدفع شيء. إن رفضت يظهر ردّها هنا.
+                </p>
+                <SubmitButton variant="outline" size="sm">
+                  تجربة فتح صفحة دفع
+                </SubmitButton>
+              </ActionForm>
+            ) : null}
             {gateways.telr.saved && !gateways.telr.fromEnv ? (
               <ActionForm action={removeGatewayAction} className="mt-3">
                 <input type="hidden" name="gateway" value="telr" />

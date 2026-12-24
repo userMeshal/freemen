@@ -25,6 +25,14 @@ export const metadata = { title: "تفاصيل الطلب" };
 
 const FLOW: Exclude<OrderStatus, "cancelled">[] = ["pending", "processing", "shipped", "delivered"];
 
+/** سبب فشل محاولة الدفع كما ردّت به البوابة (خطأ فتح الصفحة، أو سبب الرفض) */
+function attemptNote(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as { error?: unknown; reason?: unknown };
+  const text = typeof r.error === "string" ? r.error : typeof r.reason === "string" ? r.reason : "";
+  return text ? text.slice(0, 400) : null;
+}
+
 const NOTE_HOW: Record<string, string> = {
   cookie: "رابط الإعلان الذي دخل منه (محفوظ من الخادم)",
   app: "التطبيق الذي أُرسل منه الطلب",
@@ -182,6 +190,11 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                     <Badge tone={p.status === "approved" ? "green" : p.status === "declined" ? "red" : "neutral"}>{p.status}</Badge>
                     <span>{formatSar(p.amount)}</span>
                     <span className="text-xs text-ink-mute">{fmtDateTime(p.createdAt)}</span>
+                    {attemptNote(p.raw) ? (
+                      <span className="basis-full break-words text-xs leading-relaxed text-coral" dir="auto">
+                        {attemptNote(p.raw)}
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>

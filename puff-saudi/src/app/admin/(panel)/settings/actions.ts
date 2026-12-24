@@ -9,6 +9,7 @@ import { requireAdmin } from "@/lib/auth";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { onlineProviders, saveSettings } from "@/lib/settings";
 import { removeGatewayCredentials, savePaylinkCredentials, saveTelrCredentials } from "@/lib/payments/credentials";
+import { testGatewayPage } from "@/lib/payments";
 import { paylinkCheckCredentials, PaylinkError } from "@/lib/payments/paylink";
 import { telrCheckCredentials, TelrError } from "@/lib/payments/telr";
 import { toLatinDigits } from "@/lib/normalize";
@@ -188,6 +189,17 @@ export async function saveTelrAction(_prev: ActionState, fd: FormData): Promise<
   await saveSettings({ telrReady: true });
   refresh();
   return ok(`تم حفظ مفاتيح Telr (${creds.mode === "live" ? "تشغيل فعلي" : "اختبار"}) بعد التحقق منها`);
+}
+
+/** يجرّب إنشاء صفحة دفع فعلية عند البوابة ويعرض نص خطئها إن رفضت */
+export async function testGatewayAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  await requireAdmin();
+  const gateway = str(fd, "gateway");
+  if (gateway !== "paylink" && gateway !== "telr") return fail("طلب غير صحيح");
+  const name = gateway === "paylink" ? "Paylink" : "Telr";
+  const result = await testGatewayPage(gateway);
+  if (result.ok) return ok(`نجحت التجربة: ${name} أنشأت صفحة دفع (5 ر.س تجريبية لم يُدفع منها شيء). الربط يعمل.`);
+  return fail(`${name} رفضت إنشاء صفحة الدفع. ردّها بالنص: ${result.error}`);
 }
 
 export async function removeGatewayAction(_prev: ActionState, fd: FormData): Promise<ActionState> {

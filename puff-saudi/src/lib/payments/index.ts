@@ -31,6 +31,32 @@ function verify(gateway: Gateway, creds: GatewayCredentials, ref: string): Promi
   throw new Error(`بوابة ${gateway} غير مهيأة`);
 }
 
+/**
+ * تجربة حقيقية من لوحة التحكم: ينشئ صفحة دفع صغيرة (5 ر.س، أقل مبلغ تقبله Paylink) عند البوابة ولا يدفع شيئًا.
+ * التحقق من المفاتيح وحده لا يكفي: قد تُقبل المفاتيح ثم تُرفض إنشاء صفحة الدفع (باقة لا تدعم الربط، حساب غير مفعّل…)،
+ * وهذا ما يظهر هنا بنص البوابة نفسه قبل أن يراه العميل.
+ */
+export async function testGatewayPage(gateway: Gateway): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  const creds = await readGatewayCredentials();
+  if (!creds[gateway]) return { ok: false, error: "المفاتيح غير محفوظة" };
+  const stamp = Date.now().toString(36).toUpperCase();
+  try {
+    const started = await initiate(gateway, creds, {
+      attemptRef: `TEST-${stamp}`,
+      amountHalalas: 500,
+      description: "PUFF SAUDI connection test",
+      customer: { name: "Connection Test", email: null, phone: "966500000000" },
+      city: "Riyadh",
+      addressLine: "Riyadh",
+      returnUrl: `${siteUrl()}/`,
+    });
+    return { ok: true, url: started.url };
+  } catch (e) {
+    console.error(`[payments] ${gateway} test page failed`, e);
+    return { ok: false, error: e instanceof Error ? e.message.slice(0, 400) : "خطأ غير معروف" };
+  }
+}
+
 /** البوابات المتاحة الآن بالترتيب: مفعّلة في الإعدادات ومفاتيحها موجودة */
 export async function availableGateways(): Promise<Gateway[]> {
   const [settings, creds] = await Promise.all([getSettings(), readGatewayCredentials()]);
